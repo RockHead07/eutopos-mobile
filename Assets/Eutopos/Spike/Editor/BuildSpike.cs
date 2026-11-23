@@ -24,9 +24,15 @@ namespace Eutopos.Spike.Editor
             var android = NamedBuildTarget.Android;
             string originalId = PlayerSettings.GetApplicationIdentifier(android);
             bool originalBundle = EditorUserBuildSettings.buildAppBundle;
+            var originalIcons = PlayerSettings.GetSupportedIconKinds(android)
+                .ToDictionary(kind => kind, kind => PlayerSettings.GetPlatformIcons(android, kind)
+                    .Select(icon => Enumerable.Range(0, icon.layerCount).Select(icon.GetTexture).ToArray())
+                    .ToArray());
+            var originalDefaultIcons = PlayerSettings.GetIcons(NamedBuildTarget.Unknown, IconKind.Any);
             try
             {
                 PlayerSettings.SetApplicationIdentifier(android, originalId + ".spike");
+                SetSpikeIcon(android);
                 EditorUserBuildSettings.buildAppBundle = false;
                 var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
                 {
@@ -43,8 +49,36 @@ namespace Eutopos.Spike.Editor
             {
                 EditorUserBuildSettings.buildAppBundle = originalBundle;
                 PlayerSettings.SetApplicationIdentifier(android, originalId);
+                PlayerSettings.SetIcons(NamedBuildTarget.Unknown, originalDefaultIcons, IconKind.Any);
+                foreach (var (kind, textures) in originalIcons)
+                {
+                    var icons = PlayerSettings.GetPlatformIcons(android, kind);
+                    for (int i = 0; i < icons.Length && i < textures.Length; i++)
+                        for (int layer = 0; layer < textures[i].Length; layer++)
+                            icons[i].SetTexture(textures[i][layer], layer);
+                    PlayerSettings.SetPlatformIcons(android, kind, icons);
+                }
                 Debug.Log("Spike: Android package ID restored to " +
                     PlayerSettings.GetApplicationIdentifier(android));
+            }
+        }
+
+        const string IconPath = "Assets/Eutopos/Spike/Icon/scanner-icon.png";
+
+        // Ikon hanya untuk APK spike supaya mudah dibedakan dari aplikasi navigasi; dikembalikan setelah build.
+        static void SetSpikeIcon(NamedBuildTarget android)
+        {
+            var icon = AssetDatabase.LoadAssetAtPath<Texture2D>(IconPath)
+                ?? throw new FileNotFoundException("Ikon spike tidak ada", IconPath);
+            // Tanpa ikon khusus Android, Unity memakai ikon default proyek.
+            PlayerSettings.SetIcons(NamedBuildTarget.Unknown, new[] { icon }, IconKind.Any);
+            foreach (var kind in PlayerSettings.GetSupportedIconKinds(android))
+            {
+                var icons = PlayerSettings.GetPlatformIcons(android, kind);
+                foreach (var slot in icons)
+                    for (int layer = 0; layer < slot.layerCount; layer++)
+                        slot.SetTexture(icon, layer);
+                PlayerSettings.SetPlatformIcons(android, kind, icons);
             }
         }
 
@@ -71,8 +105,10 @@ namespace Eutopos.Spike.Editor
                 var serialized = new SerializedObject(recorder);
                 serialized.FindProperty("arSession").objectReferenceValue =
                     roots.Select(root => root.GetComponent<ARSession>()).Single(session => session != null);
-                serialized.FindProperty("cameraManager").objectReferenceValue =
-                    roots.Select(root => root.GetComponentInChildren<ARCameraManager>()).Single(camera => camera != null);
+                var cameraManager = roots.Select(root => root.GetComponentInChildren<ARCameraManager>())
+                    .Single(camera => camera != null);
+                serialized.FindProperty("cameraManager").objectReferenceValue = cameraManager;
+                cameraManager.gameObject.AddComponent<AROcclusionManager>();
                 serialized.ApplyModifiedPropertiesWithoutUndo();
                 if (!EditorSceneManager.SaveScene(scene, ScenePath))
                     throw new IOException("Scene spike gagal disimpan");
