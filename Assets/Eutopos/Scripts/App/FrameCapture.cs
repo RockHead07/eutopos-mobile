@@ -15,6 +15,9 @@ namespace Eutopos.App
         public UnityEngine.Vector3 CamFwdU;
         public UnityEngine.Quaternion CamRotU;
         public long TimestampNs;
+        public double CpuTimestampS, PoseSampleRealtimeS;
+        public ScreenOrientation Orientation;
+        public byte[] PreviewLuma;
         public float CapturedAtS;      // Time.realtimeSinceStartup saat frame diambil
     }
 
@@ -24,6 +27,8 @@ namespace Eutopos.App
         public ARCameraManager CameraManager;
         public Camera ArCamera;
         public int MaxLongSide = 1920;
+        public const int PreviewSize = 64;
+        public bool IncludePreview;
 
         Action<CapturedFrame, string> pending;
         bool configured;
@@ -74,9 +79,25 @@ namespace Eutopos.App
             done(frame, error);
         }
 
+        static byte[] Preview(byte[] rgba, int width, int height)
+        {
+            var luma = new byte[PreviewSize * PreviewSize];
+            for (int y = 0; y < PreviewSize; y++)
+            for (int x = 0; x < PreviewSize; x++)
+            {
+                int sx = (2 * x + 1) * width / (2 * PreviewSize);
+                int sy = (2 * y + 1) * height / (2 * PreviewSize);
+                int i = 4 * (sy * width + sx);
+                luma[y * PreviewSize + x] = (byte)((77 * rgba[i] + 150 * rgba[i + 1] + 29 * rgba[i + 2]) >> 8);
+            }
+            return luma;
+        }
+
         string Capture(ARCameraFrameEventArgs args, out CapturedFrame frame)
         {
             frame = null;
+            double poseSampleTime = Time.realtimeSinceStartupAsDouble;
+            var orientation = Screen.orientation;
             var camPos = ArCamera.transform.position;
             var camFwd = ArCamera.transform.forward;
             var camRot = ArCamera.transform.rotation;
@@ -105,6 +126,9 @@ namespace Eutopos.App
                         Jpeg = jpeg, K = k, CamPosU = camPos, CamFwdU = camFwd,
                         CamRotU = camRot,
                         TimestampNs = args.timestampNs ?? 0, CapturedAtS = Time.realtimeSinceStartup,
+                        CpuTimestampS = image.timestamp, PoseSampleRealtimeS = poseSampleTime,
+                        Orientation = orientation,
+                        PreviewLuma = IncludePreview ? Preview(upright, h, w) : null,
                     };
                     return null;
                 }

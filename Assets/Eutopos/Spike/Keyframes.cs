@@ -26,7 +26,8 @@ namespace Eutopos.Spike
             return KeyframeDecision.BelowThreshold;
         }
 
-        public static string FrameLine(string file, CapturedFrame frame, TrackingState tracking)
+        public static string FrameLine(string file, CapturedFrame frame, TrackingState tracking,
+            int poseSegment = 0, bool poseTrusted = true, OverlapResult overlap = OverlapResult.FirstFrame)
         {
             var p = frame.CamPosU;
             var q = frame.CamRotU;
@@ -35,6 +36,13 @@ namespace Eutopos.Spike
             {
                 ["file"] = file,
                 ["t_ns"] = frame.TimestampNs,
+                ["cpu_image_timestamp_s"] = frame.CpuTimestampS,
+                ["pose_sample_realtime_s"] = frame.PoseSampleRealtimeS,
+                ["image_rotation_clockwise_deg"] = 90,
+                ["screen_orientation"] = frame.Orientation.ToString(),
+                ["pose_segment"] = poseSegment,
+                ["pose_trusted"] = poseTrusted,
+                ["overlap_hint"] = overlap.ToString(),
                 ["position"] = new JArray(p.x, p.y, p.z),
                 ["rotation_xyzw"] = new JArray(q.x, q.y, q.z, q.w),
                 ["tracking"] = tracking.ToString(),
