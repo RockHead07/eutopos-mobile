@@ -11,12 +11,13 @@ namespace Eutopos.App
     {
         public VpsConfig Config;
         public int TimeoutS = 15;
+        public const string FrameFilename = "frame.jpg";
 
         public IEnumerator Localize(byte[] jpeg, Intrinsics k, Action<LocalizeResult, float> done)
         {
             var form = new List<IMultipartFormSection>
             {
-                new MultipartFormFileSection("image", jpeg, "frame.jpg", "image/jpeg"),
+                new MultipartFormFileSection("image", jpeg, FrameFilename, "image/jpeg"),
                 new MultipartFormDataSection("fx", VpsResponses.Number(k.Fx)),
                 new MultipartFormDataSection("fy", VpsResponses.Number(k.Fy)),
                 new MultipartFormDataSection("cx", VpsResponses.Number(k.Cx)),

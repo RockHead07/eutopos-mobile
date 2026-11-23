@@ -13,7 +13,7 @@ namespace Eutopos.App
         public Button LocalizeButton, NavButton, PrevTarget, NextTarget;
         public RawImage MiniMap;
         public GameObject DebugRoot;
-        public Text DebugInterval, DebugJump, DebugPoint, DebugInfo;
+        public Text DebugInterval, DebugJump, DebugPoint, DebugInfo, DebugReplay, DebugReplayPath;
 
         static Font font;
         static Font F => font != null ? font : (font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"));

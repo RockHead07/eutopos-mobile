@@ -15,6 +15,9 @@ namespace Eutopos.App
         BuildingRootController rootCtl;
         SessionLog log;
         AppUi ui;
+        QueryReplay queryReplay;
+        bool replayEnabled;
+        string replayError;
 
         readonly CorrectionScheduler scheduler = new CorrectionScheduler();
         readonly JumpGuard guard = new JumpGuard();
@@ -101,10 +104,17 @@ namespace Eutopos.App
                 return;
             }
             File.WriteAllBytes(Path.Combine(Application.persistentDataPath, "last-frame.jpg"), frame.Jpeg);
-            StartCoroutine(vps.Localize(frame.Jpeg, frame.K, (r, latency) => OnLocalized(frame, r, latency, trigger)));
+            var replay = replayEnabled ? queryReplay : null;
+            string file = null;
+            if (replay != null && replay.Count < replay.Limit)
+                TryWriteReplay(() => file = replay.Record(frame, trigger, SelectedPoint()));
+            RefreshReplayLabel();
+            StartCoroutine(vps.Localize(frame.Jpeg, frame.K,
+                (r, latency) => OnLocalized(frame, r, latency, trigger, replay, file)));
         }
 
-        void OnLocalized(CapturedFrame frame, LocalizeResult r, float latency, string trigger)
+        void OnLocalized(CapturedFrame frame, LocalizeResult r, float latency, string trigger,
+            QueryReplay replay, string replayFile)
         {
             scheduler.Finish();
             lastResult = r;
@@ -161,6 +171,48 @@ namespace Eutopos.App
             // Timer diam; tombol Lokalisasi tetap aktif sebagai jalan pulih (peta diterbitkan, token diganti), lalu HandleOk menyalakannya lagi.
             if (VpsResponses.StopsTimer(r.Status)) scheduler.Halt();
             log.Write("correction", entry);
+            if (replayFile != null)
+                TryWriteReplay(() => replay.Complete(replayFile, r, latency,
+                    (string)entry["decision"], (string)entry["reason"]));
+        }
+
+        public void ToggleQueryReplay()
+        {
+            if (replayEnabled)
+                replayEnabled = false;
+            else
+            {
+                replayError = null;
+                TryWriteReplay(() =>
+                {
+                    string name = System.DateTime.Now.ToString("yyyyMMdd-HHmmssfff",
+                        System.Globalization.CultureInfo.InvariantCulture);
+                    queryReplay = new QueryReplay(Path.Combine(Application.persistentDataPath, "query-replay", name));
+                    replayEnabled = true;
+                });
+            }
+            RefreshReplayLabel();
+        }
+
+        void TryWriteReplay(System.Action write)
+        {
+            try { write(); }
+            catch (System.Exception e) when (e is IOException || e is System.UnauthorizedAccessException)
+            {
+                replayEnabled = false;
+                replayError = "Replay gagal disimpan";
+                Debug.LogWarning(e.Message);
+                RefreshReplayLabel();
+            }
+        }
+
+        void RefreshReplayLabel()
+        {
+            if (ui?.DebugReplay == null) return;
+            ui.DebugReplay.text = replayError ?? (replayEnabled
+                ? $"Hentikan replay ({queryReplay.Count}/{queryReplay.Limit})"
+                : "Rekam foto query");
+            ui.DebugReplayPath.text = queryReplay?.Folder ?? "";
         }
 
         void HandleOk(CapturedFrame frame, LocalizeResult r, JObject entry)

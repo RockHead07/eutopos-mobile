@@ -18,7 +18,7 @@ namespace Eutopos.App
 
         public static GameObject Build(AppUi ui, Transform canvas, AppController app)
         {
-            var panel = AppUi.Panel(canvas, new Vector2(0.04f, 0.14f), new Vector2(0.96f, 0.6f), new Color(0, 0, 0, 0.85f));
+            var panel = AppUi.Panel(canvas, new Vector2(0.04f, 0.14f), new Vector2(0.96f, 0.79f), new Color(0, 0, 0, 0.85f));
             var col = panel.gameObject.AddComponent<VerticalLayoutGroup>();
             col.padding = new RectOffset(20, 20, 20, 20);
             col.spacing = 14;
@@ -30,6 +30,8 @@ namespace Eutopos.App
             ui.DebugPoint = Row(panel, "<", () => app.CyclePoint(-1), ">", () => app.CyclePoint(1));
             AppUi.NewButton(panel, "Saya berdiri di titik ini", app.MarkGroundTruth);
             AppUi.NewButton(panel, "Ekspor log", app.ExportLog);
+            ui.DebugReplay = AppUi.NewButton(panel, "Rekam foto query", app.ToggleQueryReplay).GetComponentInChildren<Text>();
+            ui.DebugReplayPath = AppUi.Label(panel, "", 20, TextAnchor.MiddleLeft, Vector2.zero, Vector2.one);
             ui.DebugInfo = AppUi.Label(panel, "", 24, TextAnchor.MiddleLeft, Vector2.zero, Vector2.one);
             panel.gameObject.SetActive(false);
             return panel.gameObject;
