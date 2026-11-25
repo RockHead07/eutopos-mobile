@@ -66,7 +66,10 @@ namespace Eutopos.Capture
             {
                 ulong id = ids[i];
                 if (points.Count == MaxPoints && !points.ContainsKey(id)) continue;
-                points[id] = cloud.transform.TransformPoint(samples[i]);
+                var world = cloud.transform.TransformPoint(samples[i]);
+                // NaN atau tak hingga merusak batas mesh, lalu Unity tidak menggambar mesh sama sekali.
+                if (!float.IsFinite(world.x) || !float.IsFinite(world.y) || !float.IsFinite(world.z)) continue;
+                points[id] = world;
             }
             dirty = true;
         }
