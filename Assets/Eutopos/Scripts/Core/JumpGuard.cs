@@ -1,72 +1,281 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 
 namespace Eutopos.Core
 {
     public enum CorrectionDecision { Accepted, Confirmed, Candidate }
+    public enum AnchorTrust { None, Provisional, Corroborated, Trusted }
+    public enum GuardViolation { None, Distance, Yaw, Both }
 
     public readonly struct GuardResult
     {
         public readonly CorrectionDecision Decision;
+        public readonly Alignment AppliedAlignment;
         public readonly float JumpM;
+        public readonly float YawDiffDeg;
+        public readonly GuardViolation Violation;
+        public readonly AnchorTrust AnchorTrust;
+        public readonly int AnchorSupport;
+        public readonly int ChallengerSupport;
+        public readonly int RequiredSupport;
+        public readonly int ConsecutiveRejections;
         public readonly bool DroppedCandidate;
 
-        public GuardResult(CorrectionDecision decision, float jumpM, bool droppedCandidate)
+        public GuardResult(
+            CorrectionDecision decision,
+            Alignment appliedAlignment,
+            float jumpM,
+            float yawDiffDeg,
+            GuardViolation violation,
+            AnchorTrust anchorTrust,
+            int anchorSupport,
+            int challengerSupport,
+            int requiredSupport,
+            int consecutiveRejections,
+            bool droppedCandidate)
         {
-            Decision = decision; JumpM = jumpM; DroppedCandidate = droppedCandidate;
+            Decision = decision;
+            AppliedAlignment = appliedAlignment;
+            JumpM = jumpM;
+            YawDiffDeg = yawDiffDeg;
+            Violation = violation;
+            AnchorTrust = anchorTrust;
+            AnchorSupport = anchorSupport;
+            ChallengerSupport = challengerSupport;
+            RequiredSupport = requiredSupport;
+            ConsecutiveRejections = consecutiveRejections;
+            DroppedCandidate = droppedCandidate;
         }
     }
 
     /// <summary>
-    /// Mencegah satu koreksi "salah yakin" memindahkan pengguna (spesifikasi bagian 9). Lompatan besar yang
-    /// datang tak lama setelah koreksi diterima ditahan sebagai kandidat sampai koreksi berikutnya setuju.
-    /// Kandidat dibandingkan sebagai penyelarasan, bukan posisi, karena pengguna sudah berjalan.
+    /// Penjaga anchor 2 sumbu (jarak horizontal dan selisih yaw penyelarasan) tanpa batas waktu (R1).
+    /// Fix pertama berstatus provisional; fix yang setuju memperbarui anchor dengan rata-rata tertimbang inlier
+    /// (sirkular untuk yaw); fix yang tidak setuju menjadi penantang yang baru menggantikan anchor setelah
+    /// cukup dukungan dari sudut pandang yang terpisah.
     /// </summary>
     public sealed class JumpGuard
     {
-        public float JumpThresholdM = 3f;
-        public float RecentS = 30f;
-        public float ConfirmM = 1f;
+        public const float DefaultJumpThresholdM = 3f;
+        public const float DefaultYawThresholdDeg = 15f;
+        public const int DefaultMinChallengerSupports = 2;
+        public const float DefaultSeparatedDistM = 1f;
+        public const float DefaultSeparatedYawDeg = 30f;
+        /// <summary>Pengali bobot koreksi lama tiap ada koreksi baru di klaster yang sama (0,5 = paruh per koreksi).</summary>
+        const double RecencyDecay = 0.5;
 
-        Alignment? candidate;
-        float lastAcceptedT = float.NegativeInfinity;
+        public float JumpThresholdM = DefaultJumpThresholdM;
+        public float YawThresholdDeg = DefaultYawThresholdDeg;
+        public int MinChallengerSupports = DefaultMinChallengerSupports;
+        public float SeparatedDistM = DefaultSeparatedDistM;
+        public float SeparatedYawDeg = DefaultSeparatedYawDeg;
 
-        public bool HasCandidate => candidate.HasValue;
+        readonly List<Cluster> challengers = new List<Cluster>();
+        Cluster anchor;
+        int consecutiveRejections;
 
-        public GuardResult Evaluate(float t, Alignment? current, Alignment proposed, Vector3 camPosU)
+        public bool HasCandidate => challengers.Count > 0;
+        public bool HasAnchor => anchor != null;
+        public AnchorTrust Trust => anchor == null ? AnchorTrust.None : anchor.Trust;
+        public int AnchorSupport => anchor == null ? 0 : anchor.Support;
+
+        public void Reset()
         {
+            anchor = null;
+            challengers.Clear();
+            consecutiveRejections = 0;
+        }
+
+        public GuardResult Evaluate(
+            float t, Alignment? current, Alignment proposed, Vector3 camPosU, float camYawU = 0f, int inliers = 100)
+        {
+            if (current == null || anchor == null)
+            {
+                anchor = new Cluster(proposed, camPosU, camYawU, inliers);
+                challengers.Clear();
+                consecutiveRejections = 0;
+                return new GuardResult(
+                    CorrectionDecision.Accepted,
+                    anchor.Alignment,
+                    0f,
+                    0f,
+                    GuardViolation.None,
+                    anchor.Trust,
+                    anchor.Support,
+                    0,
+                    RequiredFor(anchor.Support),
+                    0,
+                    false);
+            }
+
+            Alignment reference = anchor.Alignment;
             Vector3 measuredB = proposed.UToB(camPosU);
-            if (current == null)
+            float jump = Horizontal(reference.UToB(camPosU), measuredB);
+            float yawDiff = FrameConvert.YawDiffDeg(reference.YawDeg, proposed.YawDeg);
+            bool badDist = jump > JumpThresholdM;
+            bool badYaw = yawDiff > YawThresholdDeg;
+
+            if (!badDist && !badYaw)
             {
-                lastAcceptedT = t;
-                return new GuardResult(CorrectionDecision.Accepted, 0f, false);
+                bool dropped = challengers.Count > 0;
+                challengers.Clear();
+                consecutiveRejections = 0;
+                anchor.Add(proposed, camPosU, camYawU, inliers, SeparatedDistM, SeparatedYawDeg);
+                return new GuardResult(
+                    CorrectionDecision.Accepted,
+                    anchor.Alignment,
+                    jump,
+                    yawDiff,
+                    GuardViolation.None,
+                    anchor.Trust,
+                    anchor.Support,
+                    0,
+                    RequiredFor(anchor.Support),
+                    0,
+                    dropped);
             }
-            float jump = Horizontal(current.Value.UToB(camPosU), measuredB);
-            bool dropped = false;
-            if (candidate.HasValue)
+
+            GuardViolation violation = badDist && badYaw
+                ? GuardViolation.Both
+                : (badDist ? GuardViolation.Distance : GuardViolation.Yaw);
+
+            Cluster matched = FindMatchingChallenger(proposed, camPosU, measuredB);
+            if (matched == null)
             {
-                float d = Horizontal(candidate.Value.UToB(camPosU), measuredB);
-                candidate = null;
-                if (d < ConfirmM)
-                {
-                    lastAcceptedT = t;
-                    return new GuardResult(CorrectionDecision.Confirmed, jump, false);
-                }
-                dropped = true;
+                matched = new Cluster(proposed, camPosU, camYawU, inliers);
+                challengers.Add(matched);
             }
-            if (jump > JumpThresholdM && t - lastAcceptedT < RecentS)
+            else
             {
-                candidate = proposed;
-                return new GuardResult(CorrectionDecision.Candidate, jump, dropped);
+                matched.Add(proposed, camPosU, camYawU, inliers, SeparatedDistM, SeparatedYawDeg);
             }
-            lastAcceptedT = t;
-            return new GuardResult(CorrectionDecision.Accepted, jump, dropped);
+
+            int required = RequiredFor(anchor.Support);
+            if (matched.Support >= required)
+            {
+                anchor = matched;
+                challengers.Clear();
+                consecutiveRejections = 0;
+                return new GuardResult(
+                    CorrectionDecision.Confirmed,
+                    anchor.Alignment,
+                    jump,
+                    yawDiff,
+                    violation,
+                    anchor.Trust,
+                    anchor.Support,
+                    anchor.Support,
+                    required,
+                    0,
+                    false);
+            }
+
+            consecutiveRejections++;
+            return new GuardResult(
+                CorrectionDecision.Candidate,
+                anchor.Alignment,
+                jump,
+                yawDiff,
+                violation,
+                anchor.Trust,
+                anchor.Support,
+                matched.Support,
+                required,
+                consecutiveRejections,
+                false);
+        }
+
+        int RequiredFor(int anchorSupport) => Math.Max(MinChallengerSupports, anchorSupport + 1);
+
+        Cluster FindMatchingChallenger(Alignment proposed, Vector3 camPosU, Vector3 measuredB)
+        {
+            for (int i = 0; i < challengers.Count; i++)
+            {
+                var c = challengers[i];
+                float d = Horizontal(c.Alignment.UToB(camPosU), measuredB);
+                float y = FrameConvert.YawDiffDeg(c.Alignment.YawDeg, proposed.YawDeg);
+                if (d <= JumpThresholdM && y <= YawThresholdDeg) return c;
+            }
+            return null;
         }
 
         static float Horizontal(Vector3 a, Vector3 b)
         {
             float dx = a.X - b.X, dz = a.Z - b.Z;
             return MathF.Sqrt(dx * dx + dz * dz);
+        }
+
+        readonly struct Viewpoint
+        {
+            public readonly Vector3 CamPosU;
+            public readonly float CamYawU;
+
+            public Viewpoint(Vector3 camPosU, float camYawU)
+            {
+                CamPosU = camPosU;
+                CamYawU = camYawU;
+            }
+        }
+
+        sealed class Cluster
+        {
+            readonly List<Viewpoint> viewpoints = new List<Viewpoint>();
+            double weightSum, txSum, tySum, tzSum, sinSum, cosSum;
+
+            public Alignment Alignment { get; private set; }
+            public int Support => viewpoints.Count;
+            public AnchorTrust Trust => Support >= 3
+                ? AnchorTrust.Trusted
+                : (Support == 2 ? AnchorTrust.Corroborated : AnchorTrust.Provisional);
+
+            public Cluster(Alignment first, Vector3 camPosU, float camYawU, int inliers)
+            {
+                Accumulate(first, inliers);
+                viewpoints.Add(new Viewpoint(camPosU, camYawU));
+            }
+
+            public void Add(
+                Alignment fix, Vector3 camPosU, float camYawU, int inliers, float minDistM, float minYawDeg)
+            {
+                Accumulate(fix, inliers);
+                if (IsSeparatedFromAll(camPosU, camYawU, minDistM, minYawDeg))
+                    viewpoints.Add(new Viewpoint(camPosU, camYawU));
+            }
+
+            void Accumulate(Alignment fix, int inliers)
+            {
+                // Bobot koreksi lama meluruh supaya anchor tetap mengikuti drift ARCore yang menumpuk sambil
+                // berjalan; rata-rata seluruh sesi akan membuat koreksi berkala nyaris tidak berpengaruh.
+                weightSum *= RecencyDecay; txSum *= RecencyDecay; tySum *= RecencyDecay; tzSum *= RecencyDecay;
+                sinSum *= RecencyDecay; cosSum *= RecencyDecay;
+                double w = Math.Max(1, inliers);
+                double rad = fix.YawDeg * Math.PI / 180.0;
+                weightSum += w;
+                txSum += w * fix.Translation.X;
+                tySum += w * fix.Translation.Y;
+                tzSum += w * fix.Translation.Z;
+                sinSum += w * Math.Sin(rad);
+                cosSum += w * Math.Cos(rad);
+                float meanYaw = (float)(Math.Atan2(sinSum, cosSum) * 180.0 / Math.PI);
+                var meanT = new Vector3(
+                    (float)(txSum / weightSum),
+                    (float)(tySum / weightSum),
+                    (float)(tzSum / weightSum));
+                Alignment = new Alignment(meanYaw, meanT);
+            }
+
+            bool IsSeparatedFromAll(Vector3 camPosU, float camYawU, float minDistM, float minYawDeg)
+            {
+                for (int i = 0; i < viewpoints.Count; i++)
+                {
+                    var v = viewpoints[i];
+                    if (Horizontal(v.CamPosU, camPosU) < minDistM &&
+                        FrameConvert.YawDiffDeg(v.CamYawU, camYawU) < minYawDeg)
+                        return false;
+                }
+                return true;
+            }
         }
     }
 }

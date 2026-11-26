@@ -30,6 +30,25 @@ namespace Eutopos.App
             if (old != null) AnchorManager.TryRemoveAnchor(old);
         }
 
+        /// <summary>Hapus penyelarasan dan anchor (saat reset manual atau reset asal dunia).</summary>
+        public void Clear()
+        {
+            HasAlignment = false;
+            BuildingRoot.SetParent(null, false);
+            if (anchor != null)
+            {
+                AnchorManager.TryRemoveAnchor(anchor);
+                anchor = null;
+            }
+        }
+
+        /// <summary>Tampilkan atau sembunyikan seluruh konten di bawah BuildingRoot.</summary>
+        public void SetContentVisible(bool visible)
+        {
+            if (BuildingRoot != null && BuildingRoot.gameObject.activeSelf != visible)
+                BuildingRoot.gameObject.SetActive(visible);
+        }
+
         /// <summary>Penyelarasan saat ini dibaca dari transform BuildingRoot (ikut pembaruan anchor).</summary>
         public Alignment? CurrentAlignment()
         {

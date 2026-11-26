@@ -210,6 +210,21 @@ namespace Eutopos.App
             return nav.Targets[pointIndex % nav.Targets.Count].Name;
         }
 
+        public void ResetAnchor()
+        {
+            guard.Reset();
+            rootCtl.Clear();
+            rootCtl.SetContentVisible(false);
+            recovery.OnManualReset();
+            firstFix.Reset();
+            needsRelocalize = true;
+            routeView.Clear();
+            poiPin.Hide();
+            log.Write("anchor_reset", new JObject { ["reason"] = "manual" });
+            lastMessage = "Anchor direset";
+            if (ui.DebugInfo != null) ui.DebugInfo.text = "Anchor direset";
+        }
+
         public void ExportLog()
         {
             try { ui.DebugInfo.text = "Log disalin ke " + LogExporter.Export(log.FilePath, LogFiles.ExportName(lastResult?.AreaId, log.FilePath)); }

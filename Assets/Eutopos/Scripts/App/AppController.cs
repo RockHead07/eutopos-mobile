@@ -3,6 +3,7 @@ using Eutopos.Core;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 using UnityEngine.XR.ARFoundation;
+using UnityEngine.XR.ARSubsystems;
 
 namespace Eutopos.App
 {
@@ -18,10 +19,13 @@ namespace Eutopos.App
 
         readonly CorrectionScheduler scheduler = new CorrectionScheduler();
         readonly JumpGuard guard = new JumpGuard();
+        readonly TrackingRecovery recovery = new TrackingRecovery();
+        readonly FirstFixRetrier firstFix = new FirstFixRetrier();
         int consecutiveFailures, acceptedCount;
-        bool needsRelocalize = true, wasTracking;
+        bool needsRelocalize = true, wasTracking, everTracked, appWasPaused, pendingWorldReset;
+        RecoveryPhase lastRecoveryPhase = RecoveryPhase.None;
         float lastPoseLogT;
-        string configError, lastMessage = "Tekan Lokalisasi";
+        string configError, lastMessage = "Mencari posisi...";
         LocalizeResult lastResult;
         float lastCorrectionT = float.NegativeInfinity;
         float lastTrackingLostT = float.NegativeInfinity;
@@ -54,6 +58,7 @@ namespace Eutopos.App
                 ["app_version"] = Application.version,
                 ["interval_s"] = scheduler.IntervalS,
                 ["jump_m"] = guard.JumpThresholdM,
+                ["yaw_deg"] = guard.YawThresholdDeg,
                 ["config_error"] = configError,
             });
             EnsureNavGraph();
@@ -61,18 +66,88 @@ namespace Eutopos.App
 
         void OnDestroy() => log?.Dispose();
 
+        void OnApplicationPause(bool paused)
+        {
+            if (paused) appWasPaused = true;
+            else if (appWasPaused) { appWasPaused = false; pendingWorldReset = true; }
+        }
+
+        TrackingKind ClassifyTracking()
+        {
+            if (pendingWorldReset)
+            {
+                pendingWorldReset = false;
+                everTracked = false;
+                return TrackingKind.WorldOriginReset;
+            }
+            if (ARSession.state == ARSessionState.SessionTracking)
+            {
+                everTracked = true;
+                return TrackingKind.Normal;
+            }
+            if (everTracked && (ARSession.state == ARSessionState.Ready || ARSession.state == ARSessionState.None))
+            {
+                everTracked = false;
+                return TrackingKind.WorldOriginReset;
+            }
+            var reason = ARSession.notTrackingReason;
+            if (reason == NotTrackingReason.CameraUnavailable || reason == NotTrackingReason.Unsupported)
+                return TrackingKind.Interrupted;
+            return TrackingKind.Limited;
+        }
+
         void Update()
         {
             float now = Time.realtimeSinceStartup;
-            bool tracking = ARSession.state == ARSessionState.SessionTracking;
-            if (tracking != wasTracking)
+            TrackingKind kind = ClassifyTracking();
+            bool tracking = kind == TrackingKind.Normal;
+            var rec = recovery.Update(now, kind, scheduler.InFlight, scheduler.Halted);
+
+            if (tracking != wasTracking || rec.Phase != lastRecoveryPhase || rec.ClearAnchor)
             {
-                log.Write("tracking", new JObject { ["tracking"] = tracking, ["state"] = ARSession.state.ToString() });
-                if (!tracking) { needsRelocalize = true; lastTrackingLostT = now; lastMessage = "Gerakkan ponsel perlahan"; }
+                log.Write("tracking", new JObject
+                {
+                    ["tracking"] = tracking,
+                    ["state"] = ARSession.state.ToString(),
+                    ["reason"] = ARSession.notTrackingReason.ToString(),
+                    ["kind"] = kind.ToString().ToLowerInvariant(),
+                    ["recovery"] = rec.Phase.ToString().ToLowerInvariant(),
+                });
                 wasTracking = tracking;
+                lastRecoveryPhase = rec.Phase;
             }
+
+            if (rec.ClearAnchor)
+            {
+                guard.Reset();
+                rootCtl.Clear();
+                lastTrackingLostT = now;
+                log.Write("anchor_reset", new JObject { ["reason"] = "world_origin_reset" });
+            }
+
+            if (rec.BecameOutOfPlace)
+            {
+                needsRelocalize = true;
+                lastTrackingLostT = now;
+                lastMessage = "Gerakkan ponsel perlahan";
+                routeView.Clear();
+                poiPin.Hide();
+                rootCtl.SetContentVisible(false);
+            }
+
             scheduler.Tracking = tracking;
-            if (scheduler.ShouldFireTimer(now)) StartCorrection("timer");
+            if (rec.ShouldRequestRealign)
+            {
+                if (StartCorrection("recovery")) recovery.OnAttemptStarted(now);
+            }
+            else if (firstFix.ShouldStart(now, tracking, vps.Config != null, scheduler.InFlight, scheduler.Halted))
+            {
+                if (StartCorrection("auto_first")) firstFix.OnStarted();
+            }
+            else if (!rec.SceneOutOfPlace && firstFix.Completed && scheduler.ShouldFireTimer(now))
+            {
+                StartCorrection("timer");
+            }
             if (now - lastPoseLogT >= 1f) { lastPoseLogT = now; LogPose(); }
             UpdateNavigation(now); // Task 9
             UpdateStatus(now);
@@ -84,11 +159,12 @@ namespace Eutopos.App
             StartCorrection("button");
         }
 
-        void StartCorrection(string trigger)
+        bool StartCorrection(string trigger)
         {
-            if (vps.Config == null) { lastMessage = configError; return; }
-            if (!scheduler.TryStart(Time.realtimeSinceStartup)) return;
+            if (vps.Config == null) { lastMessage = configError; return false; }
+            if (!scheduler.TryStart(Time.realtimeSinceStartup)) return false;
             capture.Request((frame, error) => OnCaptured(frame, error, trigger));
+            return true;
         }
 
         void OnCaptured(CapturedFrame frame, string error, string trigger)
@@ -96,7 +172,16 @@ namespace Eutopos.App
             if (frame == null)
             {
                 scheduler.Finish();
-                lastMessage = error;
+                float now = Time.realtimeSinceStartup;
+                if (trigger == "auto_first" && !firstFix.Completed)
+                {
+                    var retry = firstFix.OnResult(now, VpsStatus.Failed);
+                    lastMessage = retry.Silent ? "Mencari posisi..." : error;
+                }
+                else if (trigger != "recovery")
+                {
+                    lastMessage = error;
+                }
                 log.Write("correction", new JObject { ["trigger"] = trigger, ["decision"] = "rejected", ["reason"] = error });
                 return;
             }
@@ -108,7 +193,8 @@ namespace Eutopos.App
         {
             scheduler.Finish();
             lastResult = r;
-            lastCorrectionT = Time.realtimeSinceStartup;
+            float now = Time.realtimeSinceStartup;
+            lastCorrectionT = now;
             var entry = new JObject
             {
                 ["trigger"] = trigger,
@@ -117,59 +203,84 @@ namespace Eutopos.App
                 ["latency_s"] = latency,
                 ["server_t_s"] = JObject.FromObject(r.TimingsS),
                 ["map_version"] = r.MapVersion,
+                ["sharpness"] = frame.Sharpness,
+                ["pose_offset_ms"] = frame.PoseOffsetMs,
+                ["window_frames"] = frame.WindowFramesSeen,
+                ["window_kept"] = frame.WindowFramesKept,
                 ["k"] = new JArray(frame.K.Fx, frame.K.Fy, frame.K.Cx, frame.K.Cy, frame.K.Width, frame.K.Height),
             };
+            string errorMessage = null;
             switch (r.Status)
             {
                 case VpsStatus.Ok:
-                    HandleOk(frame, r, entry);
+                    HandleOk(frame, r, entry, trigger);
                     break;
                 case VpsStatus.Failed:
                     consecutiveFailures++;
-                    lastMessage = consecutiveFailures >= 3
+                    errorMessage = consecutiveFailures >= 3
                         ? "Arahkan kamera ke area bertekstur, bukan dinding polos"
                         : $"Koreksi gagal ({r.Inliers} inlier)";
                     entry["decision"] = "rejected";
                     entry["reason"] = "few_inliers";
                     break;
                 case VpsStatus.NotAligned:
-                    lastMessage = "Peta belum diselaraskan";
+                    errorMessage = "Peta belum diselaraskan";
                     entry["decision"] = "rejected";
                     entry["reason"] = "not_aligned";
                     break;
                 case VpsStatus.NoMap:
-                    lastMessage = "Layanan belum punya peta";
+                    errorMessage = "Layanan belum punya peta";
                     entry["decision"] = "rejected";
                     entry["reason"] = "no_map";
                     break;
                 case VpsStatus.Unauthorized:
-                    lastMessage = "Token akses tidak ada atau salah";
+                    errorMessage = "Token akses tidak ada atau salah";
                     entry["decision"] = "rejected";
                     entry["reason"] = "unauthorized";
                     break;
                 case VpsStatus.NetworkError:
-                    lastMessage = "Koreksi gagal (jaringan)";
+                    errorMessage = "Koreksi gagal (jaringan)";
                     entry["decision"] = "rejected";
                     entry["reason"] = "network";
                     break;
                 default:
-                    lastMessage = "Galat server: " + r.Detail;
+                    errorMessage = "Galat server: " + r.Detail;
                     entry["decision"] = "rejected";
                     entry["reason"] = "server_error";
                     break;
+            }
+            if (r.Status != VpsStatus.Ok)
+            {
+                if (trigger == "auto_first" && !firstFix.Completed)
+                {
+                    var retry = firstFix.OnResult(now, r.Status);
+                    entry["retry_delay_s"] = retry.NextDelayS;
+                    entry["retry_silent"] = retry.Silent;
+                    lastMessage = retry.Silent ? "Mencari posisi..." : errorMessage;
+                }
+                else if (trigger == "recovery" && !VpsResponses.StopsTimer(r.Status))
+                {
+                    lastMessage = "Gerakkan ponsel perlahan";
+                }
+                else
+                {
+                    lastMessage = errorMessage;
+                }
             }
             // Timer diam; tombol Lokalisasi tetap aktif sebagai jalan pulih (peta diterbitkan, token diganti), lalu HandleOk menyalakannya lagi.
             if (VpsResponses.StopsTimer(r.Status)) scheduler.Halt();
             log.Write("correction", entry);
         }
 
-        void HandleOk(CapturedFrame frame, LocalizeResult r, JObject entry)
+        void HandleOk(CapturedFrame frame, LocalizeResult r, JObject entry, string trigger)
         {
             scheduler.Resume(); // server menjawab ok: token benar dan peta ada, apa pun keputusan atas koreksi ini
+            float now = Time.realtimeSinceStartup;
             // Spesifikasi bagian 9: setelah pelacakan hilang, tunggu koreksi dari frame BARU.
             if (frame.CapturedAtS < lastTrackingLostT)
             {
-                lastMessage = "Pelacakan sempat hilang, koreksi diulang";
+                if (trigger == "auto_first" && !firstFix.Completed) firstFix.OnResult(now, VpsStatus.Failed);
+                if (trigger != "recovery") lastMessage = "Pelacakan sempat hilang, koreksi diulang";
                 entry["decision"] = "rejected";
                 entry["reason"] = "stale_frame";
                 return;
@@ -181,21 +292,35 @@ namespace Eutopos.App
             var proposed = Aligner4Dof.Solve(camPosU, Conv.ToNum(frame.CamFwdU), posB, fwdB);
             if (proposed == null)
             {
+                if (trigger == "auto_first" && !firstFix.Completed) firstFix.OnResult(now, VpsStatus.Failed);
                 lastMessage = "Tegakkan ponsel";
                 entry["decision"] = "rejected";
                 entry["reason"] = "camera_too_steep";
                 return;
             }
-            var g = guard.Evaluate(Time.realtimeSinceStartup, rootCtl.CurrentAlignment(), proposed.Value, camPosU);
+            float camYawU = FrameConvert.YawDeg(Conv.ToNum(frame.CamFwdU)) ?? 0f;
+            var g = guard.Evaluate(now, rootCtl.CurrentAlignment(), proposed.Value, camPosU, camYawU, r.Inliers);
             entry["jump_m"] = g.JumpM;
+            entry["yaw_diff_deg"] = g.YawDiffDeg;
+            entry["violation"] = g.Violation.ToString().ToLowerInvariant();
+            entry["anchor_trust"] = g.AnchorTrust.ToString().ToLowerInvariant();
+            entry["anchor_support"] = g.AnchorSupport;
+            entry["challenger_support"] = g.ChallengerSupport;
+            entry["required_support"] = g.RequiredSupport;
+            entry["consecutive_rejections"] = g.ConsecutiveRejections;
             entry["dropped_candidate"] = g.DroppedCandidate;
             entry["decision"] = g.Decision.ToString().ToLowerInvariant();
             if (g.Decision == CorrectionDecision.Candidate)
             {
-                lastMessage = $"Lompatan {g.JumpM:0.0} m ditahan, menunggu konfirmasi";
+                lastMessage = g.Violation == GuardViolation.Yaw
+                    ? $"Beda arah {g.YawDiffDeg:0} djt ditahan ({g.ChallengerSupport}/{g.RequiredSupport})"
+                    : $"Lompatan {g.JumpM:0.0} m ditahan ({g.ChallengerSupport}/{g.RequiredSupport})";
                 return;
             }
-            rootCtl.Apply(proposed.Value);
+            rootCtl.Apply(g.AppliedAlignment);
+            rootCtl.SetContentVisible(true);
+            recovery.OnFixAccepted();
+            firstFix.OnFixAccepted();
             consecutiveFailures = 0;
             acceptedCount++;
             needsRelocalize = false;

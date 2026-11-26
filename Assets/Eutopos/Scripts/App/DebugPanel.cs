@@ -29,6 +29,7 @@ namespace Eutopos.App
             ui.DebugJump = Row(panel, "Lompatan -", () => app.AdjustJump(-0.5f), "+", () => app.AdjustJump(0.5f));
             ui.DebugPoint = Row(panel, "<", () => app.CyclePoint(-1), ">", () => app.CyclePoint(1));
             AppUi.NewButton(panel, "Saya berdiri di titik ini", app.MarkGroundTruth);
+            AppUi.NewButton(panel, "Reset anchor", app.ResetAnchor);
             AppUi.NewButton(panel, "Ekspor log", app.ExportLog);
             ui.DebugInfo = AppUi.Label(panel, "", 24, TextAnchor.MiddleLeft, Vector2.zero, Vector2.one);
             panel.gameObject.SetActive(false);
