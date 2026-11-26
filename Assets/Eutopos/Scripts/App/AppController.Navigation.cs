@@ -212,6 +212,7 @@ namespace Eutopos.App
 
         public void ResetAnchor()
         {
+            CancelMultiCollection(finishScheduler: true);
             guard.Reset();
             rootCtl.Clear();
             rootCtl.SetContentVisible(false);
@@ -227,7 +228,7 @@ namespace Eutopos.App
 
         public void ExportLog()
         {
-            try { ui.DebugInfo.text = "Log disalin ke " + LogExporter.Export(log.FilePath, LogFiles.ExportName(lastResult?.AreaId, log.FilePath)); }
+            try { ui.DebugInfo.text = "Log disalin ke " + LogExporter.Export(log.FilePath, LogFiles.ExportName(lastAreaId ?? lastResult?.AreaId, log.FilePath)); }
             catch (System.Exception e) { ui.DebugInfo.text = "Ekspor gagal: " + e.Message; }
         }
 

@@ -22,6 +22,33 @@ namespace Eutopos.Core
         public string Detail;
         /// <summary>Versi kontrak server (docs/contract.md di eutopos-vps); 0 dari server lama tanpa bidang ini.</summary>
         public int ContractVersion;
+        public float? InlierRatio;
+        public float? ReprojectionErrorPxMedian;
+        public float? RetrievalTop1;
+        public bool Ambiguous;
+        public bool PriorUsed;
+        public bool OutsidePrior;
+        public bool DeepSearch;
+    }
+
+    public sealed class MultiLocalizeResult
+    {
+        public VpsStatus Status;
+        public string Reason;
+        public Alignment? Alignment;
+        public int FramesAgreeing;
+        public int FramesTotal;
+        public float? ViewSpreadDeg;
+        public bool ViewDiverse;
+        public int Inliers;
+        public int Correspondences;
+        public float? InlierRatio;
+        public bool Ambiguous;
+        public string AreaId;
+        public int? MapVersion;
+        public IReadOnlyDictionary<string, float> TimingsS = new Dictionary<string, float>();
+        public string Detail;
+        public int ContractVersion;
     }
 
     public sealed class NavGraphResult
@@ -74,6 +101,17 @@ namespace Eutopos.Core
             catch (Exception e) { return new LocalizeResult { Status = VpsStatus.ServerError, Detail = "jawaban rusak: " + e.Message }; }
         }
 
+        public static MultiLocalizeResult ParseLocalizeMulti(long httpCode, string body, bool connectionError)
+        {
+            var common = Common(httpCode, connectionError);
+            if (common != null) return new MultiLocalizeResult { Status = common.Value, Detail = Short(body) };
+            if (httpCode == 409) return new MultiLocalizeResult { Status = VpsStatus.NotAligned, Detail = Short(body) };
+            if (httpCode != 200) return new MultiLocalizeResult { Status = VpsStatus.ServerError, Detail = $"HTTP {httpCode}: {Short(body)}" };
+            try { return ParseMulti(ParseJson(body)); }
+            catch (JsonReaderException) { return new MultiLocalizeResult { Status = VpsStatus.ServerError, Detail = "jawaban bukan JSON" }; }
+            catch (Exception e) { return new MultiLocalizeResult { Status = VpsStatus.ServerError, Detail = "jawaban rusak: " + e.Message }; }
+        }
+
         /// <summary>
         /// Seperti JObject.Parse, tetapi string berformat tanggal (revision) tetap string. Tanpa ini Newtonsoft
         /// mengubahnya menjadi DateTime dan (string) mengembalikan tanggal berformat budaya setempat.
@@ -98,6 +136,13 @@ namespace Eutopos.Core
                 Inliers = (int?)j["inliers"] ?? 0,
                 AreaId = (string)j["area_id"],
                 MapVersion = (int?)j["map_version"],
+                InlierRatio = OptionalFloat(j["inlier_ratio"]),
+                ReprojectionErrorPxMedian = OptionalFloat(j["reprojection_error_px_median"]),
+                RetrievalTop1 = OptionalFloat(j["retrieval_top1"]),
+                Ambiguous = OptionalBool(j["ambiguous"]),
+                PriorUsed = OptionalBool(j["prior_used"]),
+                OutsidePrior = OptionalBool(j["outside_prior"]),
+                DeepSearch = OptionalBool(j["deep_search"]),
             };
             var timings = new Dictionary<string, float>();
             if (j["t_s"] is JObject ts)
@@ -113,6 +158,54 @@ namespace Eutopos.Core
             r.Status = VpsStatus.Ok;
             return r;
         }
+
+        static MultiLocalizeResult ParseMulti(JObject j)
+        {
+            var r = new MultiLocalizeResult
+            {
+                ContractVersion = (int?)j["contract_version"] ?? 0,
+                Reason = (string)j["reason"],
+                FramesAgreeing = (int?)j["frames_agreeing"] ?? 0,
+                FramesTotal = (int?)j["frames_total"] ?? 0,
+                ViewSpreadDeg = OptionalFloat(j["view_spread_deg"]),
+                ViewDiverse = OptionalBool(j["view_diverse"]),
+                Inliers = (int?)j["inliers"] ?? 0,
+                Correspondences = (int?)j["correspondences"] ?? 0,
+                InlierRatio = OptionalFloat(j["inlier_ratio"]),
+                Ambiguous = OptionalBool(j["ambiguous"]),
+                AreaId = (string)j["area_id"],
+                MapVersion = (int?)j["map_version"],
+            };
+            var timings = new Dictionary<string, float>();
+            if (j["t_s"] is JObject ts)
+                foreach (var p in ts.Properties()) timings[p.Name] = (float)p.Value;
+            r.TimingsS = timings;
+
+            string status = (string)j["status"];
+            if (status == "not_found")
+            {
+                r.Status = VpsStatus.NotFound;
+                return r;
+            }
+            if (status != "ok")
+            {
+                r.Status = VpsStatus.Failed;
+                return r;
+            }
+            if (!(j["alignment"] is JObject align)) throw new FormatException("alignment tidak ada");
+            var tr = (JArray)align["translation"];
+            if (tr == null || tr.Count != 3) throw new FormatException("translation harus 3 angka");
+            float yaw = (float)align["yaw_deg"];
+            r.Alignment = new Alignment(yaw, new Vector3((float)tr[0], (float)tr[1], (float)tr[2]));
+            r.Status = VpsStatus.Ok;
+            return r;
+        }
+
+        static float? OptionalFloat(JToken t) =>
+            t == null || t.Type == JTokenType.Null ? (float?)null : (float)t;
+
+        static bool OptionalBool(JToken t) =>
+            t != null && t.Type != JTokenType.Null && (bool)t;
 
         public static NavGraphResult ParseNavGraph(long httpCode, string body, bool connectionError)
         {

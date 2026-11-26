@@ -4,7 +4,7 @@ using System.Numerics;
 
 namespace Eutopos.Core
 {
-    public enum CorrectionDecision { Accepted, Confirmed, Candidate }
+    public enum CorrectionDecision { Accepted, Confirmed, Candidate, Rejected }
     public enum AnchorTrust { None, Provisional, Corroborated, Trusted }
     public enum GuardViolation { None, Distance, Yaw, Both }
 
@@ -21,6 +21,7 @@ namespace Eutopos.Core
         public readonly int RequiredSupport;
         public readonly int ConsecutiveRejections;
         public readonly bool DroppedCandidate;
+        public readonly string RejectReason;
 
         public GuardResult(
             CorrectionDecision decision,
@@ -33,7 +34,8 @@ namespace Eutopos.Core
             int challengerSupport,
             int requiredSupport,
             int consecutiveRejections,
-            bool droppedCandidate)
+            bool droppedCandidate,
+            string rejectReason = null)
         {
             Decision = decision;
             AppliedAlignment = appliedAlignment;
@@ -46,6 +48,7 @@ namespace Eutopos.Core
             RequiredSupport = requiredSupport;
             ConsecutiveRejections = consecutiveRejections;
             DroppedCandidate = droppedCandidate;
+            RejectReason = rejectReason;
         }
     }
 
@@ -62,6 +65,7 @@ namespace Eutopos.Core
         public const int DefaultMinChallengerSupports = 2;
         public const float DefaultSeparatedDistM = 1f;
         public const float DefaultSeparatedYawDeg = 30f;
+        public const float DefaultPriorRadiusM = 20f;
         /// <summary>Pengali bobot koreksi lama tiap ada koreksi baru di klaster yang sama (0,5 = paruh per koreksi).</summary>
         const double RecencyDecay = 0.5;
 
@@ -88,10 +92,35 @@ namespace Eutopos.Core
         }
 
         public GuardResult Evaluate(
-            float t, Alignment? current, Alignment proposed, Vector3 camPosU, float camYawU = 0f, int inliers = 100)
+            float t,
+            Alignment? current,
+            Alignment proposed,
+            Vector3 camPosU,
+            float camYawU = 0f,
+            int inliers = 100,
+            bool ambiguous = false,
+            bool outsidePrior = false)
         {
+            string lowConfidenceReason = LowConfidenceReason(ambiguous, outsidePrior);
             if (current == null || anchor == null)
             {
+                if (lowConfidenceReason != null)
+                {
+                    consecutiveRejections++;
+                    return new GuardResult(
+                        CorrectionDecision.Rejected,
+                        default,
+                        0f,
+                        0f,
+                        GuardViolation.None,
+                        Trust,
+                        AnchorSupport,
+                        0,
+                        MinChallengerSupports,
+                        consecutiveRejections,
+                        false,
+                        lowConfidenceReason);
+                }
                 anchor = new Cluster(proposed, camPosU, camYawU, inliers);
                 challengers.Clear();
                 consecutiveRejections = 0;
@@ -140,6 +169,24 @@ namespace Eutopos.Core
                 ? GuardViolation.Both
                 : (badDist ? GuardViolation.Distance : GuardViolation.Yaw);
 
+            if (lowConfidenceReason != null)
+            {
+                consecutiveRejections++;
+                return new GuardResult(
+                    CorrectionDecision.Rejected,
+                    anchor.Alignment,
+                    jump,
+                    yawDiff,
+                    violation,
+                    anchor.Trust,
+                    anchor.Support,
+                    0,
+                    RequiredFor(anchor.Support),
+                    consecutiveRejections,
+                    false,
+                    lowConfidenceReason);
+            }
+
             Cluster matched = FindMatchingChallenger(proposed, camPosU, measuredB);
             if (matched == null)
             {
@@ -186,7 +233,162 @@ namespace Eutopos.Core
                 false);
         }
 
+        static string LowConfidenceReason(bool ambiguous, bool outsidePrior)
+        {
+            if (ambiguous && outsidePrior) return "ambiguous_and_outside_prior";
+            if (ambiguous) return "ambiguous";
+            if (outsidePrior) return "outside_prior";
+            return null;
+        }
+
         int RequiredFor(int anchorSupport) => Math.Max(MinChallengerSupports, anchorSupport + 1);
+
+        public GuardResult EvaluateMulti(
+            float t,
+            Alignment? current,
+            Alignment consensus,
+            Vector3 camPosU,
+            float camYawU,
+            int inliers,
+            int framesAgreeing,
+            bool viewDiverse)
+        {
+            if (!viewDiverse || framesAgreeing < 2)
+                return Evaluate(t, current, consensus, camPosU, camYawU, inliers);
+
+            if (current == null || anchor == null)
+            {
+                anchor = new Cluster(consensus, camPosU, camYawU, inliers, framesAgreeing, forceTrusted: true);
+                challengers.Clear();
+                consecutiveRejections = 0;
+                return new GuardResult(
+                    CorrectionDecision.Accepted,
+                    anchor.Alignment,
+                    0f,
+                    0f,
+                    GuardViolation.None,
+                    anchor.Trust,
+                    anchor.Support,
+                    0,
+                    RequiredFor(anchor.Support),
+                    0,
+                    false);
+            }
+
+            Alignment reference = anchor.Alignment;
+            Vector3 measuredB = consensus.UToB(camPosU);
+            float jump = Horizontal(reference.UToB(camPosU), measuredB);
+            float yawDiff = FrameConvert.YawDiffDeg(reference.YawDeg, consensus.YawDeg);
+            bool badDist = jump > JumpThresholdM;
+            bool badYaw = yawDiff > YawThresholdDeg;
+            bool agrees = !badDist && !badYaw;
+            GuardViolation violation = agrees
+                ? GuardViolation.None
+                : (badDist && badYaw ? GuardViolation.Both : (badDist ? GuardViolation.Distance : GuardViolation.Yaw));
+
+            if (anchor.Trust != AnchorTrust.Trusted)
+            {
+                bool dropped = challengers.Count > 0;
+                anchor = new Cluster(consensus, camPosU, camYawU, inliers, framesAgreeing, forceTrusted: true);
+                challengers.Clear();
+                consecutiveRejections = 0;
+                return new GuardResult(
+                    agrees ? CorrectionDecision.Accepted : CorrectionDecision.Confirmed,
+                    anchor.Alignment,
+                    jump,
+                    yawDiff,
+                    violation,
+                    anchor.Trust,
+                    anchor.Support,
+                    agrees ? 0 : anchor.Support,
+                    RequiredFor(anchor.Support),
+                    0,
+                    dropped);
+            }
+
+            if (agrees)
+            {
+                bool dropped = challengers.Count > 0;
+                challengers.Clear();
+                consecutiveRejections = 0;
+                anchor.Add(consensus, camPosU, camYawU, inliers, SeparatedDistM, SeparatedYawDeg);
+                return new GuardResult(
+                    CorrectionDecision.Accepted,
+                    anchor.Alignment,
+                    jump,
+                    yawDiff,
+                    GuardViolation.None,
+                    anchor.Trust,
+                    anchor.Support,
+                    0,
+                    RequiredFor(anchor.Support),
+                    0,
+                    dropped);
+            }
+
+            Cluster matched = FindMatchingChallenger(consensus, camPosU, measuredB);
+            if (matched == null)
+            {
+                matched = new Cluster(consensus, camPosU, camYawU, inliers, framesAgreeing, forceTrusted: true);
+                challengers.Add(matched);
+            }
+            else
+            {
+                matched.AddMulti(consensus, camPosU, camYawU, inliers, framesAgreeing, SeparatedDistM, SeparatedYawDeg);
+            }
+
+            int required = RequiredFor(anchor.Support);
+            if (matched.Support >= required)
+            {
+                anchor = matched;
+                challengers.Clear();
+                consecutiveRejections = 0;
+                return new GuardResult(
+                    CorrectionDecision.Confirmed,
+                    anchor.Alignment,
+                    jump,
+                    yawDiff,
+                    violation,
+                    anchor.Trust,
+                    anchor.Support,
+                    anchor.Support,
+                    required,
+                    0,
+                    false);
+            }
+
+            consecutiveRejections++;
+            return new GuardResult(
+                CorrectionDecision.Candidate,
+                anchor.Alignment,
+                jump,
+                yawDiff,
+                violation,
+                anchor.Trust,
+                anchor.Support,
+                matched.Support,
+                required,
+                consecutiveRejections,
+                false);
+        }
+
+        public bool TryComputePrior(
+            Alignment? current, Vector3 camPosU, out float priorX, out float priorY, out float radiusM)
+        {
+            if (!HasAnchor || (Trust != AnchorTrust.Corroborated && Trust != AnchorTrust.Trusted))
+            {
+                priorX = 0f;
+                priorY = 0f;
+                radiusM = 0f;
+                return false;
+            }
+            Alignment align = current ?? anchor.Alignment;
+            Vector3 posG = FrameConvert.BToG(align.UToB(camPosU));
+            priorX = posG.X;
+            priorY = posG.Y;
+            radiusM = DefaultPriorRadiusM;
+            return true;
+        }
 
         Cluster FindMatchingChallenger(Alignment proposed, Vector3 camPosU, Vector3 measuredB)
         {
@@ -221,18 +423,28 @@ namespace Eutopos.Core
         sealed class Cluster
         {
             readonly List<Viewpoint> viewpoints = new List<Viewpoint>();
+            int extraSupport;
+            bool forceTrusted;
             double weightSum, txSum, tySum, tzSum, sinSum, cosSum;
 
             public Alignment Alignment { get; private set; }
-            public int Support => viewpoints.Count;
-            public AnchorTrust Trust => Support >= 3
+            public int Support => viewpoints.Count + extraSupport;
+            public AnchorTrust Trust => (forceTrusted || Support >= 3)
                 ? AnchorTrust.Trusted
                 : (Support == 2 ? AnchorTrust.Corroborated : AnchorTrust.Provisional);
 
-            public Cluster(Alignment first, Vector3 camPosU, float camYawU, int inliers)
+            public Cluster(
+                Alignment first,
+                Vector3 camPosU,
+                float camYawU,
+                int inliers,
+                int supportCount = 1,
+                bool forceTrusted = false)
             {
                 Accumulate(first, inliers);
                 viewpoints.Add(new Viewpoint(camPosU, camYawU));
+                extraSupport = Math.Max(0, supportCount - 1);
+                this.forceTrusted = forceTrusted;
             }
 
             public void Add(
@@ -241,6 +453,29 @@ namespace Eutopos.Core
                 Accumulate(fix, inliers);
                 if (IsSeparatedFromAll(camPosU, camYawU, minDistM, minYawDeg))
                     viewpoints.Add(new Viewpoint(camPosU, camYawU));
+            }
+
+            public void AddMulti(
+                Alignment fix,
+                Vector3 camPosU,
+                float camYawU,
+                int inliers,
+                int framesAgreeing,
+                float minDistM,
+                float minYawDeg)
+            {
+                Accumulate(fix, inliers);
+                forceTrusted = true;
+                int gain = Math.Max(1, framesAgreeing);
+                if (IsSeparatedFromAll(camPosU, camYawU, minDistM, minYawDeg))
+                {
+                    viewpoints.Add(new Viewpoint(camPosU, camYawU));
+                    extraSupport += gain - 1;
+                }
+                else
+                {
+                    extraSupport += gain;
+                }
             }
 
             void Accumulate(Alignment fix, int inliers)

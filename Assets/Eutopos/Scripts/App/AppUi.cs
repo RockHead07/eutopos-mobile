@@ -9,11 +9,12 @@ namespace Eutopos.App
     /// <summary>UI dibangun dari kode supaya scene tetap minimal.</summary>
     public sealed class AppUi
     {
-        public Text Logo, Status, Banner, TargetLabel;
+        public Text Logo, Status, Banner, StageText, TargetLabel;
         public Button LocalizeButton, NavButton, PrevTarget, NextTarget;
         public RawImage MiniMap;
         public GameObject DebugRoot;
         public Text DebugInterval, DebugJump, DebugPoint, DebugInfo;
+        GameObject stagePanel;
 
         static Font font;
         static Font F => font != null ? font : (font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"));
@@ -37,6 +38,13 @@ namespace Eutopos.App
                 mapBig = !mapBig;
                 Place(ui.MiniMap.rectTransform, canvas, mapBig ? new Vector2(0.04f, 0.3f) : new Vector2(0.6f, 0.62f), new Vector2(mapBig ? 0.96f : 0.98f, 0.88f));
             });
+
+            var stage = Panel(canvas, new Vector2(0.04f, 0.81f), new Vector2(0.58f, 0.89f), new Color(0, 0, 0, 0.72f));
+            stage.GetComponent<Image>().raycastTarget = false;
+            ui.StageText = Label(stage, "", 24, TextAnchor.MiddleCenter, new Vector2(0.04f, 0.05f), new Vector2(0.96f, 0.95f));
+            ui.StageText.raycastTarget = false;
+            ui.stagePanel = stage.gameObject;
+            ui.stagePanel.SetActive(false);
 
             var bannerPanel = Panel(canvas, new Vector2(0.05f, 0.44f), new Vector2(0.95f, 0.56f), new Color(0.1f, 0.4f, 0.2f, 0.85f));
             ui.Banner = Label(bannerPanel, "", 40, TextAnchor.MiddleCenter, Vector2.zero, Vector2.one);
@@ -62,6 +70,13 @@ namespace Eutopos.App
         {
             Banner.text = text;
             Banner.transform.parent.gameObject.SetActive(!string.IsNullOrEmpty(text));
+        }
+
+        public void ShowStage(string text)
+        {
+            if (StageText == null || stagePanel == null) return;
+            StageText.text = text ?? "";
+            stagePanel.SetActive(!string.IsNullOrEmpty(text));
         }
 
         static RectTransform NewCanvas()

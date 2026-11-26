@@ -141,5 +141,77 @@ namespace Eutopos.Core.Tests
             }
             finally { Thread.CurrentThread.CurrentCulture = old; }
         }
+
+        [Test]
+        public void LocalizeParsesOptionalR8AndR9FieldsAndDefaultsWhenAbsent()
+        {
+            var legacy = VpsResponses.ClassifyLocalize(200, Ok, false);
+            Assert.That(legacy.InlierRatio, Is.Null);
+            Assert.That(legacy.Ambiguous, Is.False);
+            Assert.That(legacy.PriorUsed, Is.False);
+            Assert.That(legacy.OutsidePrior, Is.False);
+            Assert.That(legacy.DeepSearch, Is.False);
+
+            const string enriched = @"{""contract_version"":1,""status"":""ok"",""inliers"":120,""correspondences"":300,
+              ""inlier_ratio"":0.4,""reprojection_error_px_median"":1.35,""retrieval_top1"":0.84,
+              ""ambiguous"":true,""prior_used"":true,""outside_prior"":true,""deep_search"":false,
+              ""intrinsics_source"":""client"",
+              ""pose_building"":{""position"":[1.5,2.0,1.3],""rotation_xyzw"":[0,0,0,1]},
+              ""area_id"":""floor10"",""map_version"":4,""t_s"":{""total"":0.9}}";
+            var r = VpsResponses.ClassifyLocalize(200, enriched, false);
+            Assert.That(r.Status, Is.EqualTo(VpsStatus.Ok));
+            Assert.That(r.InlierRatio, Is.EqualTo(0.4f).Within(1e-4f));
+            Assert.That(r.ReprojectionErrorPxMedian, Is.EqualTo(1.35f).Within(1e-4f));
+            Assert.That(r.RetrievalTop1, Is.EqualTo(0.84f).Within(1e-4f));
+            Assert.That(r.Ambiguous, Is.True);
+            Assert.That(r.PriorUsed, Is.True);
+            Assert.That(r.OutsidePrior, Is.True);
+            Assert.That(r.DeepSearch, Is.False);
+        }
+
+        [Test]
+        public void ParseLocalizeMultiParsesConsensusNoConsensusLegacyAndErrors()
+        {
+            const string okMulti = @"{""contract_version"":1,""status"":""ok"",""reason"":null,
+              ""alignment"":{""yaw_deg"":20.0,""translation"":[1.0,0.0,3.0]},
+              ""frames_agreeing"":3,""frames_total"":4,""view_spread_deg"":35.0,""view_diverse"":true,
+              ""inliers"":160,""correspondences"":200,""inlier_ratio"":0.8,""ambiguous"":false,
+              ""area_id"":""floor10"",""map_version"":4,""t_s"":{""total"":0.42}}";
+            var ok = VpsResponses.ParseLocalizeMulti(200, okMulti, false);
+            Assert.That(ok.Status, Is.EqualTo(VpsStatus.Ok));
+            Assert.That(ok.Alignment.HasValue, Is.True);
+            Assert.That(ok.Alignment.Value.YawDeg, Is.EqualTo(20f).Within(1e-4f));
+            Assert.That(ok.Alignment.Value.Translation, Is.EqualTo(new Vector3(1f, 0f, 3f)));
+            Assert.That(ok.FramesAgreeing, Is.EqualTo(3));
+            Assert.That(ok.FramesTotal, Is.EqualTo(4));
+            Assert.That(ok.ViewSpreadDeg, Is.EqualTo(35f).Within(1e-4f));
+            Assert.That(ok.ViewDiverse, Is.True);
+            Assert.That(ok.Inliers, Is.EqualTo(160));
+
+            // Server lama tanpa view_diverse -> dianggap view_diverse = false
+            const string noDiverseField = @"{""contract_version"":1,""status"":""ok"",
+              ""alignment"":{""yaw_deg"":10.0,""translation"":[0.0,0.0,0.0]},
+              ""frames_agreeing"":2,""frames_total"":4,""inliers"":100,""t_s"":{""total"":0.3}}";
+            var legacy = VpsResponses.ParseLocalizeMulti(200, noDiverseField, false);
+            Assert.That(legacy.Status, Is.EqualTo(VpsStatus.Ok));
+            Assert.That(legacy.ViewDiverse, Is.False);
+            Assert.That(legacy.ViewSpreadDeg, Is.Null);
+
+            const string noConsensus = @"{""contract_version"":1,""status"":""not_found"",""reason"":""no_consensus"",
+              ""alignment"":null,""frames_agreeing"":0,""frames_total"":4,""view_spread_deg"":null,""view_diverse"":false,
+              ""inliers"":160,""t_s"":{""total"":0.42}}";
+            var nc = VpsResponses.ParseLocalizeMulti(200, noConsensus, false);
+            Assert.That(nc.Status, Is.EqualTo(VpsStatus.NotFound));
+            Assert.That(nc.Reason, Is.EqualTo("no_consensus"));
+            Assert.That(nc.Alignment, Is.Null);
+            Assert.That(nc.FramesAgreeing, Is.EqualTo(0));
+
+            // 409 = peta belum diselaraskan; 401/503/network pakai pemetaan umum
+            Assert.That(VpsResponses.ParseLocalizeMulti(409, "not aligned", false).Status, Is.EqualTo(VpsStatus.NotAligned));
+            Assert.That(VpsResponses.ParseLocalizeMulti(401, "", false).Status, Is.EqualTo(VpsStatus.Unauthorized));
+            Assert.That(VpsResponses.ParseLocalizeMulti(503, "", false).Status, Is.EqualTo(VpsStatus.NoMap));
+            Assert.That(VpsResponses.ParseLocalizeMulti(0, null, true).Status, Is.EqualTo(VpsStatus.NetworkError));
+            Assert.That(VpsResponses.ParseLocalizeMulti(200, "not json", false).Status, Is.EqualTo(VpsStatus.ServerError));
+        }
     }
 }
