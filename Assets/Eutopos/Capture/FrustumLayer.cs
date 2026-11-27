@@ -30,7 +30,7 @@ namespace Eutopos.Capture
             draw.receiveShadows = false;
         }
 
-        public void Rebuild(IReadOnlyList<FrameRecord> mapping, IReadOnlyList<FrameRecord> queries)
+        public void Rebuild(IReadOnlyList<FrameRecord> mapping, IReadOnlyList<FrameRecord> queries, int segment)
         {
             vertices.Clear();
             colors.Clear();
@@ -38,10 +38,12 @@ namespace Eutopos.Capture
             for (int i = 0; i < mapping.Count; i++)
             {
                 var photo = mapping[i];
+                if (photo.Segment != segment) continue;
                 Color32 color = i == mapping.Count - 1 ? Yellow : photo.Segment == 0 ? Green : Orange;
                 Add(photo, color);
             }
-            foreach (var photo in queries) Add(photo, Blue);
+            foreach (var photo in queries)
+                if (photo.Segment == segment) Add(photo, Blue);
 
             mesh.Clear();
             mesh.SetVertices(vertices);
