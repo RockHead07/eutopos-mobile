@@ -4,6 +4,8 @@
   "references": [
     "Eutopos.Core",
     "Eutopos.App",
+    "LitMotion",
+    "LitMotion.Extensions",
     "Unity.XR.ARFoundation",
     "Unity.XR.ARSubsystems",
     "Unity.XR.CoreUtils",

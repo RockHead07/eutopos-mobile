@@ -74,7 +74,7 @@ namespace Eutopos.Core.Capture
             bool recovered = DeleteIfExists(Path.Combine(sessionDir, "session.json.tmp"));
             foreach (string role in Roles)
                 recovered |= session.Recover(role);
-            if (recovered) session.RecoveryNote = "Sesi dipulihkan. Berkas foto atau catatan yang tidak lengkap dibuang.";
+            if (recovered) session.RecoveryNote = "Session recovered. Incomplete photo files or records were cleaned up.";
             return session;
         }
 

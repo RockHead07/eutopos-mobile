@@ -44,17 +44,17 @@ namespace Eutopos.Core.Capture
         {
             (JobView view, string text) result = j.Status switch
             {
-                "uploading" => (JobView.Uploading, "Mengunggah"),
-                "queued" => (JobView.Queued, "Antre"),
+                "uploading" => (JobView.Uploading, "Uploading"),
+                "queued" => (JobView.Queued, "Queued"),
                 "running" => (JobView.Processing,
-                    string.IsNullOrEmpty(j.Stage) ? "Memproses" : $"Memproses ({j.Stage})"),
-                "done" when j.GateDecision == "publish" => (JobView.ReadyToTest, "Siap diuji"),
-                "done" => (JobView.Held, Detail("Ditahan", string.Join("; ", j.GateReasons ?? Array.Empty<string>()))),
-                "failed" => (JobView.Failed, Detail("Gagal", FirstLine(j.Error))),
-                "deleting" => (JobView.Deleting, "Dihapus"),
-                _ => (JobView.Failed, "Gagal: status pekerjaan tidak dikenal"),
+                    string.IsNullOrEmpty(j.Stage) ? "Processing" : $"Processing ({j.Stage})"),
+                "done" when j.GateDecision == "publish" => (JobView.ReadyToTest, "Ready to test"),
+                "done" => (JobView.Held, Detail("Held", string.Join("; ", j.GateReasons ?? Array.Empty<string>()))),
+                "failed" => (JobView.Failed, Detail("Failed", FirstLine(j.Error))),
+                "deleting" => (JobView.Deleting, "Deleting"),
+                _ => (JobView.Failed, "Failed: unknown job status"),
             };
-            return j.Stalled ? (result.view, result.text + " (macet)") : result;
+            return j.Stalled ? (result.view, result.text + " (stalled)") : result;
         }
 
         static string FirstLine(string value) => value?.Split(new[] { '\r', '\n' }, 2)[0];
