@@ -59,7 +59,8 @@ namespace Eutopos.Core.Capture
         {
             float distance = 0;
             for (int i = 1; i < frames.Count; i++)
-                distance += Vector3.Distance(frames[i - 1].Position, frames[i].Position);
+                if (frames[i - 1].Segment == frames[i].Segment)
+                    distance += Vector3.Distance(frames[i - 1].Position, frames[i].Position);
             return distance;
         }
 
@@ -73,11 +74,11 @@ namespace Eutopos.Core.Capture
 
         public static string Reason(ShotDecision d) => d switch
         {
-            ShotDecision.NotTracking => "Pelacakan belum siap",
-            ShotDecision.TooFast => "Terlalu cepat, pelankan",
-            ShotDecision.LimitReached => "Batas 1500 foto tercapai",
-            ShotDecision.LowStorage => "Ruang penyimpanan kurang dari 1 GB",
-            ShotDecision.TooCloseToTest => "Terlalu dekat dengan foto uji lain (min 1 m)",
+            ShotDecision.NotTracking => "Tracking not ready",
+            ShotDecision.TooFast => "Moving too fast, slow down",
+            ShotDecision.LimitReached => "1,500 photo limit reached",
+            ShotDecision.LowStorage => "Less than 1 GiB of free storage",
+            ShotDecision.TooCloseToTest => "Too close to another test photo (min 1 m)",
             _ => null,
         };
     }
@@ -85,17 +86,39 @@ namespace Eutopos.Core.Capture
     public sealed class CaptureTrackingGate
     {
         double? stableSince;
+        public bool IsStable { get; private set; }
+        public bool NeedsResume { get; private set; }
+        public bool CanCapture => IsStable && !NeedsResume;
 
         public bool Observe(double now, bool tracking, bool discontinuity)
         {
+            NeedsResume |= discontinuity;
             if (!tracking || discontinuity)
             {
-                stableSince = null;
+                ResetStability();
                 return false;
             }
 
             stableSince ??= now;
-            return now >= stableSince.Value + 1;
+            IsStable = now >= stableSince.Value + 1;
+            return IsStable;
+        }
+
+        public void ResetStability()
+        {
+            stableSince = null;
+            IsStable = false;
+        }
+
+        public void Interrupt()
+        {
+            NeedsResume = true;
+            ResetStability();
+        }
+
+        public void ConfirmResume()
+        {
+            if (IsStable) NeedsResume = false;
         }
     }
 }

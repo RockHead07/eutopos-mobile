@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using Eutopos.App;
 using UnityEditor;
+using UnityEditor.Android;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEditor.SceneManagement;
@@ -19,6 +20,7 @@ namespace Eutopos.Capture.EditorTools
     {
         const string ScenePath = "Assets/Eutopos/Capture/Capture.unity";
         const string ApkPath = "Builds/eutopos-capture.apk";
+        const string IconPath = "Assets/Eutopos/Capture/LauncherIcon.png";
         const string ShaderPath = "Assets/Eutopos/Capture/OverlayGeometry.shader";
         const string MaterialPath = "Assets/Eutopos/Capture/OverlayGeometry.mat";
 
@@ -31,10 +33,24 @@ namespace Eutopos.Capture.EditorTools
             string originalId = PlayerSettings.GetApplicationIdentifier(android);
             string originalName = PlayerSettings.productName;
             bool originalBundle = EditorUserBuildSettings.buildAppBundle;
+            var launcherIcon = AssetDatabase.LoadAssetAtPath<Texture2D>(IconPath)
+                ?? throw new FileNotFoundException("Ikon Eutopos Capture tidak ditemukan.", IconPath);
+            var iconKinds = PlayerSettings.GetSupportedIconKinds(android);
+            var slotsByKind = iconKinds.ToDictionary(kind => kind, kind => PlayerSettings.GetPlatformIcons(android, kind));
+            var originalTextures = slotsByKind.ToDictionary(entry => entry.Key,
+                entry => entry.Value.Select(slot => slot.GetTextures()).ToArray());
             try
             {
                 PlayerSettings.SetApplicationIdentifier(android, originalId + ".capture");
                 PlayerSettings.productName = "Eutopos Capture";
+                foreach (var (kind, slots) in slotsByKind)
+                {
+                    // The supplied artwork is a single image. Let Android mask the launcher icon.
+                    var textures = kind.Equals(AndroidPlatformIconKind.Adaptive)
+                        ? Array.Empty<Texture2D>() : new[] { launcherIcon };
+                    foreach (var slot in slots) slot.SetTextures(textures);
+                    PlayerSettings.SetPlatformIcons(android, kind, slots);
+                }
                 EditorUserBuildSettings.buildAppBundle = false;
                 var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
                 {
@@ -53,6 +69,12 @@ namespace Eutopos.Capture.EditorTools
                 EditorUserBuildSettings.buildAppBundle = originalBundle;
                 PlayerSettings.productName = originalName;
                 PlayerSettings.SetApplicationIdentifier(android, originalId);
+                foreach (var (kind, slots) in slotsByKind)
+                {
+                    var textures = originalTextures[kind];
+                    for (int i = 0; i < slots.Length; i++) slots[i].SetTextures(textures[i]);
+                    PlayerSettings.SetPlatformIcons(android, kind, slots);
+                }
                 AssetDatabase.SaveAssets();
             }
         }

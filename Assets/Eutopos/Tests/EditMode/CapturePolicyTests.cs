@@ -78,6 +78,56 @@ namespace Eutopos.Core.Tests
         }
 
         [Test]
+        public void EndingSegmentDropsOldPoseWithoutCountingTrackingLoss()
+        {
+            var continuity = new PoseContinuity();
+            continuity.Observe(Vector3.Zero, 0, true);
+            continuity.EndSegment();
+            continuity.EndSegment();
+            Assert.That(continuity.Segment, Is.EqualTo(1));
+            Assert.That(continuity.WouldJump(10 * Vector3.UnitX, 0.2), Is.False);
+            Assert.That(continuity.Event, Is.Null);
+        }
+
+        [Test]
+        public void PauseKeepsSegmentIfTrackingReturnsToNearbyPose()
+        {
+            var continuity = new PoseContinuity();
+            continuity.Observe(Vector3.Zero, 0, true);
+            continuity.Suspend();
+            Assert.That(continuity.Segment, Is.Zero);
+            Assert.That(continuity.Observe(Vector3.Zero, 10, false), Is.False);
+            Assert.That(continuity.Event, Is.Null);
+            Assert.That(continuity.Observe(0.1f * Vector3.UnitX, 10.2, true), Is.True);
+            Assert.That(continuity.Segment, Is.Zero);
+        }
+
+        [Test]
+        public void PauseStartsNewSegmentIfPoseReturnsFarAway()
+        {
+            var continuity = new PoseContinuity();
+            continuity.Observe(Vector3.Zero, 0, true);
+            continuity.Suspend();
+            Assert.That(continuity.WouldJump(2 * Vector3.UnitX, 10), Is.True);
+            Assert.That(continuity.Observe(2 * Vector3.UnitX, 10, true), Is.False);
+            Assert.That(continuity.Event, Is.EqualTo("position_jump"));
+            Assert.That(continuity.Segment, Is.EqualTo(1));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void PauseStartsNewSegmentIfTrackingDoesNotReturnDuringGrace(bool trackingAtDeadline)
+        {
+            var continuity = new PoseContinuity();
+            continuity.Observe(Vector3.Zero, 0, true);
+            continuity.Suspend();
+            continuity.Observe(Vector3.Zero, 10, false);
+            Assert.That(continuity.Observe(Vector3.Zero, 11, trackingAtDeadline), Is.False);
+            Assert.That(continuity.Event, Is.EqualTo("tracking_lost"));
+            Assert.That(continuity.Segment, Is.EqualTo(1));
+        }
+
+        [Test]
         public void FastPositionJumpStartsNewSegment()
         {
             var continuity = new PoseContinuity();
@@ -85,6 +135,18 @@ namespace Eutopos.Core.Tests
             Assert.That(continuity.Observe(new Vector3(0.6f, 0, 0), 0.2, true), Is.False);
             Assert.That(continuity.Segment, Is.EqualTo(1));
             Assert.That(continuity.Event, Is.EqualTo("position_jump"));
+        }
+
+        [Test]
+        public void CameraCallbackCanDetectJumpBeforeNextPoseObservation()
+        {
+            var continuity = new PoseContinuity();
+            continuity.Observe(Vector3.Zero, 0, true);
+            Assert.That(continuity.WouldJump(0.1f * Vector3.UnitX, 0.2), Is.False);
+            Assert.That(continuity.WouldJump(2.5f * Vector3.UnitX, 0.2), Is.True);
+            Assert.That(continuity.Segment, Is.Zero);
+            Assert.That(continuity.Observe(2.5f * Vector3.UnitX, 0.2, true), Is.False);
+            Assert.That(continuity.Segment, Is.EqualTo(1));
         }
 
         [Test]
@@ -112,6 +174,19 @@ namespace Eutopos.Core.Tests
         }
 
         [Test]
+        public void DistanceExcludesJumpBetweenPoseSegments()
+        {
+            var frames = new[]
+            {
+                new FrameRecord { Position = Vector3.Zero },
+                new FrameRecord { Position = Vector3.UnitX },
+                new FrameRecord { Position = 10 * Vector3.UnitX, Segment = 1 },
+                new FrameRecord { Position = 11 * Vector3.UnitX, Segment = 1 },
+            };
+            Assert.That(CapturePolicy.DistanceM(frames), Is.EqualTo(2f));
+        }
+
+        [Test]
         public void AutoWaitsForOneStableSecondAfterTrackingLossOrJump()
         {
             var gate = new CaptureTrackingGate();
@@ -122,6 +197,38 @@ namespace Eutopos.Core.Tests
             Assert.That(gate.Observe(3, true, true), Is.False);
             Assert.That(gate.Observe(3.1, true, false), Is.False);
             Assert.That(gate.Observe(4.1, true, false), Is.True);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void CaptureRequiresExplicitResumeAfterDiscontinuity(bool trackingAtInterruption)
+        {
+            var gate = new CaptureTrackingGate();
+            gate.Observe(0, true, false);
+            Assert.That(gate.CanCapture, Is.False);
+            gate.Observe(1, true, false);
+            Assert.That(gate.CanCapture, Is.True);
+
+            gate.Observe(2, trackingAtInterruption, true);
+            gate.ConfirmResume();
+            gate.Observe(2.05, true, false);
+            Assert.That(gate.CanCapture, Is.False);
+            gate.Observe(3.1, true, false);
+            Assert.That(gate.CanCapture, Is.False);
+            Assert.That(gate.NeedsResume, Is.True);
+            gate.ConfirmResume();
+            Assert.That(gate.CanCapture, Is.True);
+        }
+
+        [Test]
+        public void SwitchingCameraScreensKeepsOutstandingResume()
+        {
+            var gate = new CaptureTrackingGate();
+            gate.Observe(0, true, true);
+            gate.ResetStability();
+            gate.Observe(1, true, false);
+            gate.Observe(2, true, false);
+            Assert.That(gate.CanCapture, Is.False);
         }
 
         [Test]
