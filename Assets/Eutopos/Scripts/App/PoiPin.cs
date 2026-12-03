@@ -12,6 +12,7 @@ namespace Eutopos.App
     public sealed class PoiPin : MonoBehaviour
     {
         const string PointerResource = "MapPointer";
+        const string XRayShader = "Eutopos/XRayTint";
         // Ujung penunjuk 1,15 m di atas lantai: badannya (0,35 m) berada setinggi mata (+-1,3 m), jadi tampil di
         // tengah layar saat ponsel dipegang biasa. Tanpa garis ke lantai, melayang saja.
         const float HeightM = 1.15f, PointerHeightM = 0.35f, BallM = 0.2f, BobM = 0.04f, BobHz = 0.8f;
@@ -20,7 +21,10 @@ namespace Eutopos.App
         const float ScalePerMeter = 0.0005f, MinScale = 0.0008f, MaxScale = 0.004f;
         static readonly Color Orange = new Color(0.878f, 0.478f, 0.18f);
 
+        static bool warnedMissingXRayShader;
+
         Camera cam;
+        Material labelMaterial, xrayMaterial;
         GameObject pinRoot;
         Transform marker, labelRoot;
         Text label;
@@ -36,6 +40,9 @@ namespace Eutopos.App
             pinRoot.transform.SetParent(transform, false);
 
             marker = BuildMarker();
+            AddXRay(marker);
+            labelMaterial = new Material(Canvas.GetDefaultCanvasMaterial());
+            labelMaterial.SetInt("unity_GUIZTestMode", (int)UnityEngine.Rendering.CompareFunction.Always);
 
             var canvasGo = new GameObject("Label", typeof(Canvas));
             labelRoot = canvasGo.transform;
@@ -46,7 +53,9 @@ namespace Eutopos.App
             ((RectTransform)labelRoot).sizeDelta = new Vector2(420, 110);
 
             var bg = new GameObject("Bg", typeof(Image));
-            bg.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.55f);
+            var bgImage = bg.GetComponent<Image>();
+            bgImage.color = new Color(0f, 0f, 0f, 0.55f);
+            bgImage.material = labelMaterial;
             var bgRt = (RectTransform)bg.transform;
             bgRt.SetParent(labelRoot, false);
             bgRt.anchorMin = Vector2.zero; bgRt.anchorMax = Vector2.one; bgRt.offsetMin = bgRt.offsetMax = Vector2.zero;
@@ -60,6 +69,7 @@ namespace Eutopos.App
             label.fontSize = 44;
             label.alignment = TextAnchor.MiddleCenter;
             label.color = Color.white;
+            label.material = labelMaterial;
 
             pinRoot.SetActive(false);
             built = true;
@@ -104,6 +114,41 @@ namespace Eutopos.App
             sphere.GetComponent<Renderer>().material = new Material(Shader.Find("Sprites/Default")) { color = Orange };
             labelLiftM = PoiPointerLayout.LabelLiftForHeight(BallM * 0.5f, FallbackLabelClearanceM);
             return t;
+        }
+
+        void AddXRay(Transform source)
+        {
+            var shader = Shader.Find(XRayShader);
+            if (shader == null)
+            {
+                if (!warnedMissingXRayShader)
+                {
+                    warnedMissingXRayShader = true;
+                    Debug.LogWarning("PoiPin: shader Eutopos/XRayTint tidak ditemukan.");
+                }
+                return;
+            }
+
+            xrayMaterial = new Material(shader) { color = new Color(Orange.r, Orange.g, Orange.b, 0.45f) };
+            foreach (var filter in source.GetComponentsInChildren<MeshFilter>(true))
+            {
+                var mesh = filter.sharedMesh;
+                if (mesh == null) continue;
+                var copy = new GameObject("XRay", typeof(MeshFilter), typeof(MeshRenderer));
+                copy.layer = filter.gameObject.layer;
+                // Transform lokal identitas supaya kedalaman salinan sama dengan mesh sumber.
+                copy.transform.SetParent(filter.transform, false);
+                copy.GetComponent<MeshFilter>().sharedMesh = mesh;
+                var materials = new Material[mesh.subMeshCount];
+                System.Array.Fill(materials, xrayMaterial);
+                copy.GetComponent<MeshRenderer>().sharedMaterials = materials;
+            }
+        }
+
+        void OnDestroy()
+        {
+            Destroy(labelMaterial);
+            Destroy(xrayMaterial);
         }
 
         /// <summary>Panggil tiap frame selama pin boleh tampil; teksnya diperbarui paling cepat 5 kali per detik.</summary>

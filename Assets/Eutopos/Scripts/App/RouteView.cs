@@ -11,10 +11,12 @@ namespace Eutopos.App
     /// </summary>
     public sealed class RouteView : MonoBehaviour
     {
-        const float FloorY = 0.03f, SpacingM = 0.9f, LengthM = 0.5f, WidthM = 0.55f, ArmM = 0.18f;
+        const string ArrowShaderName = "Eutopos/RouteArrow";
+        const float SpacingM = 0.9f, LengthM = 0.5f, WidthM = 0.55f, ArmM = 0.18f;
         const float MaxAheadM = 8f, FadeM = 2f, PhaseSpeed = 0.6f, Follow = 10f;
         const int PoolSize = 12;
         static readonly Color Blue = new Color(0.18f, 0.44f, 0.87f);
+        static bool warnedMissingArrowShader;
 
         readonly Transform[] slots = new Transform[PoolSize];
         readonly MeshRenderer[] renderers = new MeshRenderer[PoolSize];
@@ -22,11 +24,22 @@ namespace Eutopos.App
         readonly bool[] used = new bool[PoolSize];
         MaterialPropertyBlock block;
         IReadOnlyList<System.Numerics.Vector2> points;
+        float floorY = ArrowHeight.FloorY(null);
 
         void Awake()
         {
             var mesh = BuildChevron();
-            var material = new Material(Shader.Find("Sprites/Default"));
+            var shader = Shader.Find(ArrowShaderName);
+            if (shader == null)
+            {
+                if (!warnedMissingArrowShader)
+                {
+                    warnedMissingArrowShader = true;
+                    Debug.LogWarning("RouteView: shader Eutopos/RouteArrow tidak ditemukan, kembali ke Sprites/Default.");
+                }
+                shader = Shader.Find("Sprites/Default");
+            }
+            var material = new Material(shader);
             block = new MaterialPropertyBlock();
             for (int i = 0; i < PoolSize; i++)
             {
@@ -66,6 +79,8 @@ namespace Eutopos.App
             return mesh;
         }
 
+        public void SetFloorY(float y) => floorY = y;
+
         public void Show(Route route) => points = route.Points;
 
         public void Clear()
@@ -91,7 +106,7 @@ namespace Eutopos.App
             foreach (var c in list)
             {
                 int slot = ((c.Index % PoolSize) + PoolSize) % PoolSize;
-                var pos = new Vector3(c.Position.X, FloorY, c.Position.Y);
+                var pos = new Vector3(c.Position.X, floorY, c.Position.Y);
                 var rot = Quaternion.LookRotation(new Vector3(c.Direction.X, 0f, c.Direction.Y), Vector3.up);
                 var t = slots[slot];
                 if (!shown[slot])

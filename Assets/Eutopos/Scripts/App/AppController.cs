@@ -14,6 +14,7 @@ namespace Eutopos.App
         VpsClient vps;
         BuildingRootController rootCtl;
         SessionLog log;
+        OcclusionController occlusion;
         AppUi ui;
 
         readonly CorrectionScheduler scheduler = new CorrectionScheduler();
@@ -21,6 +22,7 @@ namespace Eutopos.App
         int consecutiveFailures, acceptedCount;
         bool needsRelocalize = true, wasTracking;
         float lastPoseLogT;
+        int lastPoseLogFrame;
         string configError, lastMessage = "Tekan Lokalisasi";
         LocalizeResult lastResult;
         float lastCorrectionT = float.NegativeInfinity;
@@ -42,6 +44,10 @@ namespace Eutopos.App
             rootCtl.AnchorManager = FindFirstObjectByType<ARAnchorManager>();
             rootCtl.BuildingRoot = root;
             log = new SessionLog(Application.persistentDataPath);
+            occlusion = gameObject.AddComponent<OcclusionController>();
+            occlusion.Init(cameraManager.GetComponent<AROcclusionManager>(), log);
+            lastPoseLogT = Time.realtimeSinceStartup;
+            lastPoseLogFrame = Time.frameCount;
             ui = AppUi.Build(this);
             AwakeNavigation(root); // Task 9
         }
@@ -73,9 +79,16 @@ namespace Eutopos.App
             }
             scheduler.Tracking = tracking;
             if (scheduler.ShouldFireTimer(now)) StartCorrection("timer");
-            if (now - lastPoseLogT >= 1f) { lastPoseLogT = now; LogPose(); }
+            if (now - lastPoseLogT >= 1f) LogPose(now);
             UpdateNavigation(now); // Task 9
             UpdateStatus(now);
+        }
+
+        public void ToggleOcclusion() => occlusion.UserEnabled = !occlusion.UserEnabled;
+        public void ToggleDepthView() => occlusion.ToggleDepthView();
+        public void ToggleOccluderView()
+        {
+            if (occluderView != null) occluderView.ShowDebug = !occluderView.ShowDebug;
         }
 
         public void OnLocalizePressed()
@@ -203,11 +216,13 @@ namespace Eutopos.App
             OnCorrectionAccepted(); // Task 9
         }
 
-        void LogPose()
+        void LogPose(float now)
         {
+            int frame = Time.frameCount;
             var t = arCamera.transform;
             var e = new JObject
             {
+                ["fps"] = Eutopos.Core.FrameRate.Compute(frame - lastPoseLogFrame, now - lastPoseLogT),
                 ["u_pos"] = new JArray(t.position.x, t.position.y, t.position.z),
                 ["u_rot"] = new JArray(t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w),
             };
@@ -217,6 +232,8 @@ namespace Eutopos.App
                 e["b_yaw"] = float.IsNaN(yawB) ? null : (JToken)yawB;
             }
             log.Write("pose", e);
+            lastPoseLogFrame = frame;
+            lastPoseLogT = now;
         }
 
         void UpdateStatus(float now)
@@ -225,7 +242,8 @@ namespace Eutopos.App
             string inl = lastResult == null ? "-" : lastResult.Inliers.ToString();
             string ver = lastResult?.MapVersion?.ToString() ?? "-";
             string track = wasTracking ? "lacak" : "hilang";
-            ui.Status.text = $"peta v{ver} | {inl} inlier | {age} | {track}\n{lastMessage}";
+            string occMesh = occluderView != null ? occluderView.StatusText : "tidak ada";
+            ui.Status.text = $"peta v{ver} | {inl} inlier | {age} | {track} | oklusi {occlusion.StatusText} | penghalang {occMesh}\n{lastMessage}";
         }
     }
 }

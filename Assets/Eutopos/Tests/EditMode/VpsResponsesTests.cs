@@ -131,6 +131,37 @@ namespace Eutopos.Core.Tests
         }
 
         [Test]
+        public void NavGraphReadsFloorAndOccluder()
+        {
+            var body = @"{""area_id"":""floor10"",""map_version"":4,""revision"":""r1"",""floor_z"":-0.2435,"
+                + @"""occluder"":{""sha256"":""0123456789abcdef"",""triangles"":12345,""bytes"":678901},"
+                + @"""walkable"":" + Walk + "}";
+            var ok = VpsResponses.ParseNavGraph(200, body, false);
+            Assert.That(ok.Status, Is.EqualTo(VpsStatus.Ok));
+            Assert.That(ok.FloorZ, Is.EqualTo(-0.2435f).Within(1e-6f));
+            Assert.That(ok.Occluder, Is.Not.Null);
+            Assert.That(ok.Occluder.Sha256, Is.EqualTo("0123456789abcdef"));
+            Assert.That(ok.Occluder.Triangles, Is.EqualTo(12345));
+            Assert.That(ok.Occluder.Bytes, Is.EqualTo(678901L));
+        }
+
+        [Test]
+        public void NavGraphWithoutNewFieldsStillParses()
+        {
+            var oldBody = @"{""area_id"":""floor10"",""map_version"":4,""revision"":""r1"",""walkable"":" + Walk + "}";
+            var ok = VpsResponses.ParseNavGraph(200, oldBody, false);
+            Assert.That(ok.Status, Is.EqualTo(VpsStatus.Ok));
+            Assert.That(ok.FloorZ, Is.Null);
+            Assert.That(ok.Occluder, Is.Null);
+
+            var nullBody = @"{""area_id"":""floor10"",""map_version"":4,""revision"":""r1"",""floor_z"":null,""occluder"":null,""walkable"":" + Walk + "}";
+            var okNull = VpsResponses.ParseNavGraph(200, nullBody, false);
+            Assert.That(okNull.Status, Is.EqualTo(VpsStatus.Ok));
+            Assert.That(okNull.FloorZ, Is.Null);
+            Assert.That(okNull.Occluder, Is.Null);
+        }
+
+        [Test]
         public void NumbersUseADotEvenOnAnIndonesianPhone()
         {
             var old = Thread.CurrentThread.CurrentCulture;

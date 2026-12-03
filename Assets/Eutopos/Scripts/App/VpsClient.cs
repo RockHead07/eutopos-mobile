@@ -44,6 +44,20 @@ namespace Eutopos.App
             }
         }
 
+        public IEnumerator FetchOccluder(string ifNoneMatchSha256, Action<long, byte[], bool> done)
+        {
+            using (var req = UnityWebRequest.Get(Config.BaseUrl + "/occluder.bin"))
+            {
+                Prepare(req);
+                req.timeout = Mathf.Max(TimeoutS, 30);
+                if (!string.IsNullOrWhiteSpace(ifNoneMatchSha256))
+                    req.SetRequestHeader("If-None-Match", "\"" + ifNoneMatchSha256.Trim() + "\"");
+                yield return req.SendWebRequest();
+                bool connection = req.result == UnityWebRequest.Result.ConnectionError;
+                done(req.responseCode, req.downloadHandler?.data, connection);
+            }
+        }
+
         void Prepare(UnityWebRequest req)
         {
             req.timeout = TimeoutS;

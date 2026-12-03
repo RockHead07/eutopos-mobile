@@ -33,6 +33,8 @@ namespace Eutopos.Core
         public int? MapVersion;
         public string Detail;
         public int ContractVersion;
+        public float? FloorZ;
+        public OccluderInfo Occluder;
     }
 
     public static class VpsResponses
@@ -136,12 +138,39 @@ namespace Eutopos.Core
                     AreaId = (string)j["area_id"],
                     MapVersion = (int?)j["map_version"],
                     ContractVersion = (int?)j["contract_version"] ?? 0,
+                    FloorZ = ParseOptionalFloat(j["floor_z"]),
+                    Occluder = ParseOptionalOccluder(j["occluder"]),
                 };
             }
             catch (Exception e)
             {
                 return new NavGraphResult { Status = VpsStatus.ServerError, Detail = "graf rusak: " + e.Message };
             }
+        }
+
+        static float? ParseOptionalFloat(JToken token)
+        {
+            if (token == null || token.Type == JTokenType.Null) return null;
+            float value = (float)token;
+            if (float.IsNaN(value) || float.IsInfinity(value)) throw new FormatException("floor_z tidak valid");
+            return value;
+        }
+
+        static OccluderInfo ParseOptionalOccluder(JToken token)
+        {
+            if (token == null || token.Type == JTokenType.Null) return null;
+            if (!(token is JObject occ)) throw new FormatException("occluder bukan objek");
+            string sha = (string)occ["sha256"];
+            if (string.IsNullOrWhiteSpace(sha)) throw new FormatException("sha256 occluder kosong");
+            int triangles = (int)occ["triangles"];
+            long bytes = (long)occ["bytes"];
+            if (triangles < 0 || bytes < 0) throw new FormatException("ukuran occluder negatif");
+            return new OccluderInfo
+            {
+                Sha256 = sha,
+                Triangles = triangles,
+                Bytes = bytes,
+            };
         }
     }
 }

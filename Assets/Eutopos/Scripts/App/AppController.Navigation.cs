@@ -1,3 +1,5 @@
+using System;
+using System.IO;
 using Eutopos.Core;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
@@ -8,6 +10,7 @@ namespace Eutopos.App
     public sealed partial class AppController
     {
         RouteView routeView;
+        OccluderView occluderView;
         PoiPin poiPin;
         MiniMap miniMap;
         WalkableGrid nav;
@@ -18,10 +21,16 @@ namespace Eutopos.App
         NumV2 lastPlanPos;
         float navStartT, lastMiniMapT;
         int acceptedAtStart;
+        string loadedOccluderSha, fetchingOccluderSha;
+        bool fetchingOccluder;
+        int occluderRequestGen;
 
         void AwakeNavigation(Transform root)
         {
             routeView = root.gameObject.AddComponent<RouteView>();
+            var occGo = new GameObject("Occluder");
+            occGo.transform.SetParent(root, false);
+            occluderView = occGo.AddComponent<OccluderView>();
             poiPin = root.gameObject.AddComponent<PoiPin>();
             poiPin.Init(arCamera);
             miniMap = new MiniMap(ui.MiniMap);
@@ -44,7 +53,15 @@ namespace Eutopos.App
         void OnNavGraph(NavGraphResult r)
         {
             fetchingGraph = false;
-            log.Write("navgraph", new JObject { ["status"] = r.Status.ToString(), ["detail"] = r.Detail, ["map_version"] = r.MapVersion, ["revision"] = r.Revision });
+            log.Write("navgraph", new JObject
+            {
+                ["status"] = r.Status.ToString(),
+                ["detail"] = r.Detail,
+                ["map_version"] = r.MapVersion,
+                ["revision"] = r.Revision,
+                ["floor_z"] = r.FloorZ,
+                ["occluder_sha"] = r.Occluder?.Sha256,
+            });
             if (r.Status == VpsStatus.Ok)
             {
                 if (nav == null || NavRefresh.ShouldReplace(navRevision, r.Revision, navigating))
@@ -57,6 +74,8 @@ namespace Eutopos.App
                     for (int i = 0; keep != null && i < nav.Targets.Count; i++)
                         if (nav.Targets[i].Id == keep) targetIndex = i;
                 }
+                routeView.SetFloorY(ArrowHeight.FloorY(r.FloorZ));
+                SyncOccluder(r.Occluder);
             }
             else if (nav != null) { /* graf yang sudah ada tetap dipakai; jangan menimpa pesan dengan galat jaringan */ }
             else if (r.Status == VpsStatus.NotFound) lastMessage = "Graf rute belum dipasang; target nonaktif";
@@ -64,6 +83,156 @@ namespace Eutopos.App
             else if (r.Status == VpsStatus.NetworkError) lastMessage = "Server tidak terjangkau; graf rute dicoba lagi saat Lokalisasi";
             else lastMessage = "Graf rute gagal dimuat: " + r.Detail;
             RefreshTargetLabel();
+        }
+
+        void SyncOccluder(OccluderInfo info)
+        {
+            if (occluderView == null) return;
+            if (info == null || string.IsNullOrWhiteSpace(info.Sha256))
+            {
+                occluderRequestGen++;
+                fetchingOccluder = false;
+                fetchingOccluderSha = null;
+                loadedOccluderSha = null;
+                occluderView.Clear();
+                log.Write("occluder", new JObject { ["status"] = occluderView.StatusText, ["reason"] = "none" });
+                return;
+            }
+
+            if (string.Equals(loadedOccluderSha, info.Sha256, StringComparison.OrdinalIgnoreCase)
+                && occluderView.StatusText == "siap")
+                return;
+
+            string cachePath;
+            try { cachePath = OccluderCache.PathFor(Application.persistentDataPath, info.Sha256); }
+            catch (ArgumentException)
+            {
+                loadedOccluderSha = null;
+                occluderView.SetFailed();
+                log.Write("occluder", new JObject { ["status"] = occluderView.StatusText, ["reason"] = "invalid_sha" });
+                return;
+            }
+
+            if (TryLoadOccluderFromCache(cachePath, info.Sha256)) return;
+
+            if (fetchingOccluder && string.Equals(fetchingOccluderSha, info.Sha256, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            int gen = ++occluderRequestGen;
+            string ifNoneMatch = loadedOccluderSha;
+            fetchingOccluder = true;
+            fetchingOccluderSha = info.Sha256;
+            loadedOccluderSha = null;
+            occluderView.SetLoading();
+            StartCoroutine(vps.FetchOccluder(ifNoneMatch, (code, bytes, connErr) =>
+                OnOccluderDownloaded(gen, info, cachePath, code, bytes, connErr)));
+        }
+
+        bool TryLoadOccluderFromCache(string cachePath, string expectedSha)
+        {
+            if (!OccluderCache.IsUsable(cachePath, expectedSha)) return false;
+            try
+            {
+                byte[] bytes = File.ReadAllBytes(cachePath);
+                var data = OccluderData.Parse(bytes);
+                occluderView.Load(data);
+                if (occluderView.StatusText != "siap") return false;
+                loadedOccluderSha = expectedSha;
+                log.Write("occluder", new JObject
+                {
+                    ["status"] = occluderView.StatusText,
+                    ["source"] = "cache",
+                    ["sha256"] = expectedSha,
+                    ["triangles"] = data.Indices.Length / 3,
+                });
+                return true;
+            }
+            catch (Exception)
+            {
+                // Berkas cache rusak atau tak terbaca: unduh ulang dari server.
+                return false;
+            }
+        }
+
+        void OnOccluderDownloaded(int gen, OccluderInfo info, string cachePath, long httpCode, byte[] bytes, bool connectionError)
+        {
+            if (gen != occluderRequestGen) return;
+            fetchingOccluder = false;
+            fetchingOccluderSha = null;
+
+            if (httpCode == 404)
+            {
+                loadedOccluderSha = null;
+                occluderView.Clear();
+                log.Write("occluder", new JObject { ["status"] = occluderView.StatusText, ["http"] = 404 });
+                return;
+            }
+            if (httpCode == 304 && TryLoadOccluderFromCache(cachePath, info.Sha256)) return;
+            if (connectionError || httpCode != 200 || bytes == null || bytes.Length == 0)
+            {
+                loadedOccluderSha = null;
+                occluderView.SetFailed();
+                log.Write("occluder", new JObject
+                {
+                    ["status"] = occluderView.StatusText,
+                    ["http"] = httpCode,
+                    ["connection_error"] = connectionError,
+                });
+                return;
+            }
+
+            string actualSha = OccluderCache.Sha256Hex(bytes);
+            if (!string.Equals(actualSha, info.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                loadedOccluderSha = null;
+                occluderView.SetFailed();
+                log.Write("occluder", new JObject { ["status"] = occluderView.StatusText, ["reason"] = "sha_mismatch" });
+                return;
+            }
+
+            OccluderData data;
+            try { data = OccluderData.Parse(bytes); }
+            catch (FormatException e)
+            {
+                loadedOccluderSha = null;
+                occluderView.SetFailed();
+                log.Write("occluder", new JObject
+                {
+                    ["status"] = occluderView.StatusText,
+                    ["reason"] = "parse_error",
+                    ["detail"] = e.Message,
+                });
+                return;
+            }
+
+            TryWriteOccluderCache(cachePath, bytes);
+            occluderView.Load(data);
+            if (occluderView.StatusText == "siap") loadedOccluderSha = info.Sha256;
+            log.Write("occluder", new JObject
+            {
+                ["status"] = occluderView.StatusText,
+                ["source"] = "download",
+                ["sha256"] = info.Sha256,
+                ["bytes"] = bytes.Length,
+                ["triangles"] = data.Indices.Length / 3,
+            });
+        }
+
+        static void TryWriteOccluderCache(string cachePath, byte[] bytes)
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(cachePath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                string tmp = cachePath + ".tmp";
+                File.WriteAllBytes(tmp, bytes);
+                if (File.Exists(cachePath)) File.Delete(cachePath);
+                File.Move(tmp, cachePath);
+            }
+            catch (Exception)
+            {
+                // Gagal menulis cache disk tidak menghalangi pemakaian mesh di memori.
+            }
         }
 
         public void CycleTarget(int step)
