@@ -9,7 +9,8 @@ namespace Eutopos.App
     {
         RouteView routeView;
         MiniMap miniMap;
-        NavGraph graph;
+        NavContent content;
+        NavMeshNav nav;
         Route route;
         int targetIndex = -1;
         bool navigating;
@@ -24,50 +25,83 @@ namespace Eutopos.App
             RefreshTargetLabel();
         }
 
-        bool fetchingGraph;
+        bool fetchingContent;
 
-        /// <summary>Ambil graf bila belum ada dan tidak sedang diambil (saat mulai dan tiap tombol Lokalisasi).</summary>
-        void EnsureNavGraph()
+        /// <summary>Ambil konten bila belum ada dan tidak sedang diambil (saat mulai dan tiap tombol Lokalisasi).</summary>
+        void EnsureNavContent()
         {
-            if (graph != null || fetchingGraph || vps.Config == null) return;
-            fetchingGraph = true;
-            StartCoroutine(vps.FetchNavGraph(OnNavGraph));
+            if (nav != null || fetchingContent || vps.Config == null) return;
+            fetchingContent = true;
+            StartCoroutine(vps.FetchNavContent(OnNavContent));
         }
 
-        void OnNavGraph(NavGraphResult r)
+        void OnNavContent(NavContentResult r)
         {
-            fetchingGraph = false;
-            log.Write("navgraph", new JObject { ["status"] = r.Status.ToString(), ["detail"] = r.Detail, ["map_version"] = r.MapVersion });
-            if (r.Status == VpsStatus.Ok)
-            {
-                graph = r.Graph;
-                targetIndex = graph.Targets.Count > 0 ? 0 : -1;
-            }
-            else if (r.Status == VpsStatus.NotFound) lastMessage = "Graf rute belum dipasang; target nonaktif";
+            fetchingContent = false;
+            log.Write("navcontent", new JObject { ["status"] = r.Status.ToString(), ["detail"] = r.Detail, ["map_version"] = r.MapVersion });
+            if (r.Status == VpsStatus.Ok) ApplyContent(r.Content, "server");
+            else if (r.Status == VpsStatus.NotFound) lastMessage = "Konten navigasi belum dipasang; target nonaktif";
             else if (r.Status == VpsStatus.Unauthorized) lastMessage = "Token akses tidak ada atau salah";
-            else if (r.Status == VpsStatus.NetworkError) lastMessage = "Server tidak terjangkau; graf rute dicoba lagi saat Lokalisasi";
-            else lastMessage = "Graf rute gagal dimuat: " + r.Detail;
+            else if (r.Status == VpsStatus.NetworkError) lastMessage = "Server tidak terjangkau; konten navigasi dicoba lagi saat Lokalisasi";
+            else lastMessage = "Konten navigasi gagal dimuat: " + r.Detail;
             RefreshTargetLabel();
+        }
+
+        /// <summary>Satu jalur muat untuk server dan simulator editor: bake NavMesh, lalu target aktif.</summary>
+        void ApplyContent(NavContent c, string source)
+        {
+            if (navigating) StopNavigation("konten baru");
+            nav?.Dispose();
+            nav = NavMeshNav.Build(c, out float ms);
+            log.Write("navmesh_build", new JObject
+            {
+                ["source"] = source,
+                ["ok"] = nav != null,
+                ["ms"] = ms,
+                ["triangles"] = nav?.TriangleCount ?? 0,
+                ["targets"] = c.Targets.Count,
+            });
+            content = nav != null ? c : null;
+            targetIndex = content != null && content.Targets.Count > 0 ? 0 : -1;
+            if (nav == null) lastMessage = "Konten navigasi gagal dimuat";
+            RefreshTargetLabel();
+        }
+
+        /// <summary>Simulator: navcontent.json terbaru di LocalData (ekspor editor), lewat jalur muat yang sama.</summary>
+        bool LoadLocalContent()
+        {
+            var dir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Application.dataPath), "LocalData");
+            if (!System.IO.Directory.Exists(dir)) return false;
+            System.IO.FileInfo newest = null;
+            foreach (var f in new System.IO.DirectoryInfo(dir).GetFiles("navcontent.json", System.IO.SearchOption.AllDirectories))
+                if (newest == null || f.LastWriteTimeUtc > newest.LastWriteTimeUtc) newest = f;
+            if (newest == null) return false;
+            try { ApplyContent(NavContent.Parse(System.IO.File.ReadAllText(newest.FullName)), "local"); }
+            catch (System.FormatException e) { lastMessage = "navcontent lokal rusak: " + e.Message; return false; }
+            var sim = arCamera.GetComponent<EditorSimulator>();
+            if (content != null && sim != null)
+                foreach (var p in content.ReferencePoints.Values) { sim.PlaceAt(new Vector2(p.X, p.Y)); break; } // mulai di titik ukur pertama
+            return nav != null;
         }
 
         public void CycleTarget(int step)
         {
-            if (graph == null || graph.Targets.Count == 0 || navigating) return;
-            targetIndex = (targetIndex + step + graph.Targets.Count) % graph.Targets.Count;
+            if (content == null || content.Targets.Count == 0 || navigating) return;
+            targetIndex = (targetIndex + step + content.Targets.Count) % content.Targets.Count;
             RefreshTargetLabel();
         }
 
         void RefreshTargetLabel()
         {
-            bool has = graph != null && targetIndex >= 0;
-            ui.TargetLabel.text = has ? "Target: " + graph.Targets[targetIndex].Name : "Target: -";
+            bool has = content != null && targetIndex >= 0;
+            ui.TargetLabel.text = has ? "Target: " + content.Targets[targetIndex].Name : "Target: -";
             ui.PrevTarget.interactable = ui.NextTarget.interactable = ui.NavButton.interactable = has;
         }
 
         public void OnNavPressed()
         {
             if (navigating) { StopNavigation("berhenti"); return; }
-            if (graph == null || targetIndex < 0) return;
+            if (content == null || targetIndex < 0) return;
             if (!rootCtl.HasAlignment || needsRelocalize) { lastMessage = "Tekan Lokalisasi dulu"; return; }
             navigating = true;
             scheduler.Navigating = true;
@@ -98,22 +132,22 @@ namespace Eutopos.App
         {
             if (!rootCtl.TryUserPoseB(arCamera.transform, out var posB, out _)) return;
             var user = Conv.FloorG(posB);
-            var target = graph.Targets[targetIndex];
-            route = graph.Plan(user, target.Node);
+            var target = content.Targets[targetIndex];
+            var status = nav.Plan(user, target.PositionG, out route);
             lastPlanPos = user;
-            if (route == null)
+            if (status != PlanStatus.Ok)
             {
                 routeView.Clear();
-                lastMessage = "Target tidak terjangkau dari posisi ini";
-                log.Write("route", new JObject { ["target"] = target.Node, ["reachable"] = false });
+                lastMessage = status == PlanStatus.OffMesh ? "Posisi di luar area peta" : "Target tidak terjangkau dari posisi ini";
+                log.Write("route", new JObject { ["target"] = target.Id, ["status"] = status.ToString() });
                 return;
             }
             routeView.Show(route);
             log.Write("route", new JObject
             {
-                ["target"] = target.Node,
-                ["reachable"] = true,
-                ["nodes"] = new JArray(route.NodeIds),
+                ["target"] = target.Id,
+                ["status"] = status.ToString(),
+                ["points"] = route.Points.Count,
                 ["length_m"] = route.LengthM,
             });
         }
@@ -125,15 +159,16 @@ namespace Eutopos.App
             if (navigating && user.HasValue && !needsRelocalize)
             {
                 if (NumV2.Distance(user.Value, lastPlanPos) > 1f) Replan();
-                var target = graph.Targets[targetIndex];
-                var goal = graph.Nodes[target.Node];
-                if (NavGraph.Arrived(user.Value, goal))
+                var target = content.Targets[targetIndex];
+                var goal = new NumV2(target.PositionG.X, target.PositionG.Y);
+                if (NavContent.Arrived(user.Value, goal))
                 {
                     float d = NumV2.Distance(user.Value, goal);
                     ui.ShowBanner($"Sampai di {target.Name} ({d:0.00} m menurut aplikasi)");
                     log.Write("arrival", new JObject
                     {
-                        ["target"] = target.Node,
+                        ["target"] = target.Id,
+                        ["at_point"] = target.AtPoint,
                         ["app_distance_m"] = d,
                         ["duration_s"] = now - navStartT,
                         ["corrections_accepted"] = acceptedCount - acceptedAtStart,
@@ -145,7 +180,7 @@ namespace Eutopos.App
             if (now - lastMiniMapT >= 0.2f)
             {
                 lastMiniMapT = now;
-                miniMap.Draw(graph, route, user, yawB);
+                miniMap.Draw(content, route, user, yawB);
             }
         }
 
@@ -176,16 +211,16 @@ namespace Eutopos.App
 
         public void CyclePoint(int step)
         {
-            if (graph == null) return;
-            pointIndex = (pointIndex + step + graph.Nodes.Count) % graph.Nodes.Count;
+            if (content == null || content.ReferencePoints.Count == 0) return;
+            pointIndex = (pointIndex + step + content.ReferencePoints.Count) % content.ReferencePoints.Count;
             RefreshDebug();
         }
 
         string SelectedPoint()
         {
-            if (graph == null) return null;
+            if (content == null) return null;
             int i = 0;
-            foreach (var id in graph.Nodes.Keys) { if (i++ == pointIndex) return id; }
+            foreach (var id in content.ReferencePoints.Keys) { if (i++ == pointIndex) return id; }
             return null;
         }
 
@@ -200,11 +235,11 @@ namespace Eutopos.App
             var id = SelectedPoint();
             if (id == null || !rootCtl.TryUserPoseB(arCamera.transform, out var posB, out var yawB))
             {
-                ui.DebugInfo.text = "Belum ada graf atau belum ada posisi";
+                ui.DebugInfo.text = "Belum ada konten atau belum ada posisi";
                 return;
             }
             var app = Conv.FloorG(posB);
-            var truth = graph.Nodes[id];
+            var truth = content.ReferencePoints[id];
             float err = NumV2.Distance(app, truth);
             log.Write("ground_truth", new JObject
             {

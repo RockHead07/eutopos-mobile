@@ -7,8 +7,9 @@ untuk area lain dengan mengganti nama area.
 
 ## Persiapan
 - Layanan melayani area uji: `/health` menunjukkan `area_id` yang benar dan `aligned: true`.
-- `align.json` dan `navgraph.json` terpasang untuk versi peta aktif (`python -m server.manage align`).
-- Laporkan jarak P1 ke P2 menurut graf bersama hasil T2.
+- `align.json` dan `navcontent.json` (ekspor editor Unity) terpasang untuk versi peta aktif (`python -m server.manage align`), dengan titik ukur dari `reference_points.csv` yang sama.
+- Target untuk T2 adalah **target terikat titik ukur** (`at_point`), supaya ada tanda fisik di lantai. Target bebas (untuk pengguna) tidak dipakai mengukur T2.
+- Laporkan panjang rute P1 ke P2 menurut aplikasi (log `route`, `length_m`) bersama hasil T2.
 - Ponsel perekam peta, baterai penuh, aplikasi versi terbaru.
 - Titik untuk menyetel parameter (interval, ambang) berbeda dengan titik untuk melaporkan hasil.
 
@@ -18,7 +19,7 @@ untuk area lain dengan mengganti nama area.
 3. Panel uji: pilih ID titik, tekan "Saya berdiri di titik ini".
 
 ## T2 Navigasi P1 ke P2 (per pasangan, minimal 3 kali)
-1. Lokalisasi di P1. Pilih target P2, tekan Mulai.
+1. Lokalisasi di P1. Pilih target yang terikat ke P2, tekan Mulai.
 2. Ikuti garis; jangan menunjuk dinding polos lama-lama.
 3. Saat banner Sampai muncul, berhenti di tempat dan ukur jarak sebenarnya ke P2 dengan meteran.
 4. Berhasil bila Sampai muncul DAN jarak sebenarnya ≤ 1,0 m.

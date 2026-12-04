@@ -22,6 +22,9 @@ dilaporkan, termasuk yang gagal. Galat posisi dan arah saat navigasi dicatat unt
 
 ## 2. Lingkup
 
+> **Dicabut sebagian oleh `2026-10-21-navmesh-authoring-design.md`:** rute memakai NavMesh dari `/navcontent`, bukan graf titik terukur.
+
+
 **Masuk:** satu lantai (lantai 10), satu area peta, lokalisasi dengan tombol dan berkala, penyatuan
 pose VPS dengan ARCore (4-DoF), rute pada graf titik terukur, tampilan AR dan denah mini, log
 evaluasi, panel uji tersembunyi, dua tambahan kecil di server.
@@ -37,7 +40,7 @@ NavMesh, anchoring tool untuk POI, pembuatan graf otomatis, distribusi aplikasi 
 | Bentuk aplikasi | Aplikasi navigasi adalah satu build Unity (APK Android native lewat IL2CPP, UI uGUI), tanpa host Flutter, UaaL, atau WebView. Aplikasi capture (eutopos Mapper) tetap aplikasi terpisah, build kedua dari project yang sama, di luar MVP (`eutopos-vps/docs/specs/2026-09-29-capture-and-map-pipeline-design.md` bagian 9 dan 10.2) | Tidak ada aplikasi tuan rumah (beda dengan DARSI yang menempel ke MyRSIy); layar MVP sedikit dan cukup dengan uGUI; satu build dan satu bahasa. Kotlin + ARCore SDK ditolak karena rute AR harus dirender sendiri dan avatar nanti tetap butuh Unity. Hybrid dipertimbangkan ulang hanya bila muncul banyak layar 2D non-AR atau aplikasi harus masuk ke aplikasi instansi |
 | Tampilan | AR + denah mini | Tujuan 6 PA (ARCore); denah mini untuk demo dan debug |
 | Penyatuan pose | 4-DoF (geser XYZ, putar yaw) | Kemiringan dari ARCore (Y searah gravitasi); galat pitch/roll VPS tidak memiringkan rute |
-| Geometri rute | Graf titik terukur + A* | Titik meteran sudah dalam kerangka gedung; tanpa denah dan tanpa bake Unity |
+| Geometri rute | ~~Graf titik terukur + A*~~ (dicabut 2026-10-21: NavMesh dari lantai yang digambar di Unity) | Titik meteran sudah dalam kerangka gedung; tanpa denah dan tanpa bake Unity |
 | Sumber graf | Server (`GET /navgraph`) | Satu pemilik data; koordinat gedung tidak masuk repo publik atau APK |
 | Akses ke server | Cloudflare Access service token | Server ada di balik Access; token dikirim sebagai header |
 | Koreksi | Tombol + otomatis tiap N detik (awal 5 detik) | Lokalisasi awal terkendali; data drift dan latensi terkumpul |
@@ -126,6 +129,9 @@ diubah dengan kebalikan transformasi `BuildingRoot`.
 7. **Catat** kejadian `correction` (bagian 11), termasuk bila ditolak.
 
 ## 7. Rute dan Sampai
+
+> **Dicabut sebagian oleh `2026-10-21-navmesh-authoring-design.md`:** rute memakai NavMesh dari `/navcontent`, bukan graf titik terukur.
+
 
 - Saat aplikasi mulai, `VpsClient` mengambil `GET /navgraph` sekali dan menyimpannya.
 - Posisi pengguna (B, bidang mendatar) diproyeksikan ke sisi graf terdekat. A* dihitung dari titik
@@ -248,6 +254,9 @@ berbeda dengan titik untuk melaporkan hasil (prinsip "jangan membakar set uji",
 `design-notes.md` bagian 5).
 
 ## 13. Struktur proyek
+
+> **Dicabut sebagian oleh `2026-10-21-navmesh-authoring-design.md`:** rute memakai NavMesh dari `/navcontent`, bukan graf titik terukur.
+
 
 ```text
 eutopos-mobile/

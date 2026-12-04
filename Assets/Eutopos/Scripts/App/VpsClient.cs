@@ -33,14 +33,14 @@ namespace Eutopos.App
             }
         }
 
-        public IEnumerator FetchNavGraph(Action<NavGraphResult> done)
+        public IEnumerator FetchNavContent(Action<NavContentResult> done)
         {
-            using (var req = UnityWebRequest.Get(Config.BaseUrl + "/navgraph"))
+            using (var req = UnityWebRequest.Get(Config.BaseUrl + "/navcontent"))
             {
                 Prepare(req);
                 yield return req.SendWebRequest();
                 bool connection = req.result == UnityWebRequest.Result.ConnectionError;
-                done(VpsResponses.ParseNavGraph(req.responseCode, req.downloadHandler?.text, connection));
+                done(VpsResponses.ParseNavContent(req.responseCode, req.downloadHandler?.text, connection));
             }
         }
 

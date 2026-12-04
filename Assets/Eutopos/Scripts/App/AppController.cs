@@ -19,7 +19,7 @@ namespace Eutopos.App
         readonly CorrectionScheduler scheduler = new CorrectionScheduler();
         readonly JumpGuard guard = new JumpGuard();
         int consecutiveFailures, acceptedCount;
-        bool needsRelocalize = true, wasTracking;
+        bool needsRelocalize = true, wasTracking, simulating;
         float lastPoseLogT;
         string configError, lastMessage = "Tekan Lokalisasi";
         LocalizeResult lastResult;
@@ -44,6 +44,18 @@ namespace Eutopos.App
             log = new SessionLog(Application.persistentDataPath);
             ui = AppUi.Build(this);
             AwakeNavigation(root); // Task 9
+            if (Application.isEditor) StartSimulator();
+        }
+
+        /// <summary>Play mode di editor: kamera WASD, B = dunia, tanpa lokalisasi (spesifikasi 2026-10-21 bagian 9).</summary>
+        void StartSimulator()
+        {
+            simulating = true;
+            foreach (var d in arCamera.GetComponents<UnityEngine.InputSystem.XR.TrackedPoseDriver>()) d.enabled = false;
+            arCamera.gameObject.AddComponent<EditorSimulator>();
+            rootCtl.AlignIdentity();
+            needsRelocalize = false;
+            lastMessage = "Simulator editor: jalan dengan WASD";
         }
 
         void Start()
@@ -55,8 +67,9 @@ namespace Eutopos.App
                 ["interval_s"] = scheduler.IntervalS,
                 ["jump_m"] = guard.JumpThresholdM,
                 ["config_error"] = configError,
+                ["simulator"] = simulating ? (JToken)true : null,
             });
-            EnsureNavGraph();
+            if (!simulating || !LoadLocalContent()) EnsureNavContent();
         }
 
         void OnDestroy() => log?.Dispose();
@@ -64,14 +77,14 @@ namespace Eutopos.App
         void Update()
         {
             float now = Time.realtimeSinceStartup;
-            bool tracking = ARSession.state == ARSessionState.SessionTracking;
+            bool tracking = simulating || ARSession.state == ARSessionState.SessionTracking;
             if (tracking != wasTracking)
             {
                 log.Write("tracking", new JObject { ["tracking"] = tracking, ["state"] = ARSession.state.ToString() });
                 if (!tracking) { needsRelocalize = true; lastTrackingLostT = now; lastMessage = "Gerakkan ponsel perlahan"; }
                 wasTracking = tracking;
             }
-            scheduler.Tracking = tracking;
+            scheduler.Tracking = tracking && !simulating; // simulator: timer koreksi tidak pernah menyala
             if (scheduler.ShouldFireTimer(now)) StartCorrection("timer");
             if (now - lastPoseLogT >= 1f) { lastPoseLogT = now; LogPose(); }
             UpdateNavigation(now); // Task 9
@@ -80,12 +93,13 @@ namespace Eutopos.App
 
         public void OnLocalizePressed()
         {
-            EnsureNavGraph(); // server mungkin baru hidup lagi setelah aplikasi dibuka
+            EnsureNavContent(); // server mungkin baru hidup lagi setelah aplikasi dibuka
             StartCorrection("button");
         }
 
         void StartCorrection(string trigger)
         {
+            if (simulating) { lastMessage = "Simulator: lokalisasi nonaktif"; return; }
             if (vps.Config == null) { lastMessage = configError; return; }
             if (!scheduler.TryStart(Time.realtimeSinceStartup)) return;
             capture.Request((frame, error) => OnCaptured(frame, error, trigger));

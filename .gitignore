@@ -19,3 +19,7 @@ TestResults*.xml
 *.local.json.meta
 device-logs/
 .utmp/
+# Data area nyata (awan titik, scene sunting, ekspor navcontent): tidak pernah masuk repo publik
+/LocalData/
+/Assets/EutoposLocal/
+/Assets/EutoposLocal.meta

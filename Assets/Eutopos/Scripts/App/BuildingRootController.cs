@@ -30,6 +30,14 @@ namespace Eutopos.App
             if (old != null) AnchorManager.TryRemoveAnchor(old);
         }
 
+        /// <summary>Simulator editor: BuildingRoot di asal dengan rotasi identitas, tanpa anchor, sehingga B = dunia.</summary>
+        public void AlignIdentity()
+        {
+            HasAlignment = true;
+            BuildingRoot.SetParent(null, false);
+            BuildingRoot.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+        }
+
         /// <summary>Penyelarasan saat ini dibaca dari transform BuildingRoot (ikut pembaruan anchor).</summary>
         public Alignment? CurrentAlignment()
         {

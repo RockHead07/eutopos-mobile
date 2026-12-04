@@ -21,10 +21,10 @@ namespace Eutopos.Core
         public string Detail;
     }
 
-    public sealed class NavGraphResult
+    public sealed class NavContentResult
     {
         public VpsStatus Status;
-        public NavGraph Graph;
+        public NavContent Content;
         public string AreaId;
         public int? MapVersion;
         public string Detail;
@@ -92,26 +92,26 @@ namespace Eutopos.Core
             return r;
         }
 
-        public static NavGraphResult ParseNavGraph(long httpCode, string body, bool connectionError)
+        public static NavContentResult ParseNavContent(long httpCode, string body, bool connectionError)
         {
             var common = Common(httpCode, connectionError);
-            if (common != null) return new NavGraphResult { Status = common.Value, Detail = Short(body) };
-            if (httpCode == 404) return new NavGraphResult { Status = VpsStatus.NotFound, Detail = Short(body) };
-            if (httpCode != 200) return new NavGraphResult { Status = VpsStatus.ServerError, Detail = $"HTTP {httpCode}: {Short(body)}" };
+            if (common != null) return new NavContentResult { Status = common.Value, Detail = Short(body) };
+            if (httpCode == 404) return new NavContentResult { Status = VpsStatus.NotFound, Detail = Short(body) };
+            if (httpCode != 200) return new NavContentResult { Status = VpsStatus.ServerError, Detail = $"HTTP {httpCode}: {Short(body)}" };
             try
             {
                 var j = JObject.Parse(body);
-                return new NavGraphResult
+                return new NavContentResult
                 {
                     Status = VpsStatus.Ok,
-                    Graph = NavGraph.Parse(j["graph"].ToString(Formatting.None)),
+                    Content = NavContent.Parse(j["content"].ToString(Formatting.None)),
                     AreaId = (string)j["area_id"],
                     MapVersion = (int?)j["map_version"],
                 };
             }
             catch (Exception e)
             {
-                return new NavGraphResult { Status = VpsStatus.ServerError, Detail = "graf rusak: " + e.Message };
+                return new NavContentResult { Status = VpsStatus.ServerError, Detail = "konten rusak: " + e.Message };
             }
         }
     }

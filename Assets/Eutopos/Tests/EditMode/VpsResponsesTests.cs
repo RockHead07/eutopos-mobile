@@ -74,7 +74,7 @@ namespace Eutopos.Core.Tests
         {
             const string page = "<!doctype html>\n<html class=\"no-js\"><title>Cloudflare Tunnel error</title></html>";
             var l = VpsResponses.ClassifyLocalize(code, page, false);
-            var g = VpsResponses.ParseNavGraph(code, page, false);
+            var g = VpsResponses.ParseNavContent(code, page, false);
             Assert.That((l.Status, g.Status), Is.EqualTo((VpsStatus.NetworkError, VpsStatus.NetworkError)));
             StringAssert.DoesNotContain("<", l.Detail);
             StringAssert.DoesNotContain("<", g.Detail);
@@ -103,27 +103,44 @@ namespace Eutopos.Core.Tests
             Assert.That(VpsResponses.ClassifyLocalize(200, body, false).Status, Is.EqualTo(VpsStatus.ServerError));
         }
 
-        [TestCase(@"{""area_id"":""a"",""graph"":{""frame"":""building"",""units"":""m"",""nodes"":[1],""edges"":[],""targets"":[]}}")]
-        [TestCase(@"{""area_id"":""a"",""graph"":{""frame"":""building"",""units"":""m"",""nodes"":[{""id"":""A"",""x"":0,""y"":0}],""edges"":[],""targets"":[""A""]}}")]
-        [TestCase(@"{""area_id"":""a"",""graph"":{""frame"":{}}}")]
+        [TestCase(@"{""area_id"":""a"",""content"":{""schema"":1}}")]
+        [TestCase(@"{""area_id"":""a"",""content"":[]}")]
         [TestCase(@"{""area_id"":""a""}")]
         [TestCase(null)]
-        public void MalformedNavGraphBodyIsAServerError(string body)
+        public void MalformedNavContentBodyIsAServerError(string body)
         {
-            Assert.That(VpsResponses.ParseNavGraph(200, body, false).Status, Is.EqualTo(VpsStatus.ServerError));
+            Assert.That(VpsResponses.ParseNavContent(200, body, false).Status, Is.EqualTo(VpsStatus.ServerError));
         }
 
         [Test]
-        public void NavGraphOutcomes()
+        public void NavContentOkIsParsed()
         {
-            const string graph = @"{""frame"":""building"",""units"":""m"",""nodes"":[{""id"":""A"",""x"":0,""y"":0},{""id"":""B"",""x"":1,""y"":0}],""edges"":[[""A"",""B""]],""targets"":[{""node"":""B"",""name"":""Lab""}]}";
-            var ok = VpsResponses.ParseNavGraph(200, @"{""area_id"":""floor10"",""map_version"":4,""graph"":" + graph + "}", false);
+            var ok = VpsResponses.ParseNavContent(200, @"{""area_id"":""floor10"",""map_version"":3,""content"":" + NavContentTests.Good + "}", false);
             Assert.That(ok.Status, Is.EqualTo(VpsStatus.Ok));
-            Assert.That(ok.Graph.Targets[0].Name, Is.EqualTo("Lab"));
-            Assert.That(VpsResponses.ParseNavGraph(404, "{}", false).Status, Is.EqualTo(VpsStatus.NotFound));
-            var broken = VpsResponses.ParseNavGraph(200, @"{""area_id"":""a"",""map_version"":1,""graph"":{""frame"":""x""}}", false);
-            Assert.That(broken.Status, Is.EqualTo(VpsStatus.ServerError));
-            StringAssert.Contains("frame", broken.Detail);
+            Assert.That(ok.Content.Targets.Count, Is.EqualTo(2));
+            Assert.That(ok.MapVersion, Is.EqualTo(3));
+            Assert.That(ok.AreaId, Is.EqualTo("floor10"));
+        }
+
+        [Test]
+        public void NavContentMissingIsNotFound()
+        {
+            Assert.That(VpsResponses.ParseNavContent(404, "{}", false).Status, Is.EqualTo(VpsStatus.NotFound));
+        }
+
+        [Test]
+        public void NavContentRedirectIsUnauthorized()
+        {
+            Assert.That(VpsResponses.ParseNavContent(302, "<html>", false).Status, Is.EqualTo(VpsStatus.Unauthorized));
+        }
+
+        [Test]
+        public void BrokenNavContentNamesTheReason()
+        {
+            var body = @"{""area_id"":""a"",""map_version"":1,""content"":" + NavContentTests.Good.Replace("[[0,1,2],[0,2,3]]", "[]") + "}";
+            var r = VpsResponses.ParseNavContent(200, body, false);
+            Assert.That(r.Status, Is.EqualTo(VpsStatus.ServerError));
+            StringAssert.Contains("triangles", r.Detail);
         }
 
         [Test]
