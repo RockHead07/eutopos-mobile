@@ -12,9 +12,10 @@ namespace Eutopos.App
     public sealed class PoiPin : MonoBehaviour
     {
         const string PointerResource = "MapPointer";
-        // Ujung penunjuk 1,15 m di atas lantai: badannya (0,35 m) berada setinggi mata (+-1,3 m), jadi tampil di
-        // tengah layar saat ponsel dipegang biasa. Tanpa garis ke lantai, melayang saja.
-        const float HeightM = 1.15f, PointerHeightM = 0.35f, BallM = 0.2f, BobM = 0.04f, BobHz = 0.8f;
+        // Ujung penunjuk 0,75 m di atas lantai dan tinggi 0,5 m: titik tengah badannya +-1,0 m, kira-kira
+        // setengah tinggi pintu, sehingga tampil di tengah pintu tujuan (uji lapangan 26 Nov: 1,15 m dan
+        // 0,35 m terasa terlalu tinggi dan kecil). Tanpa garis ke lantai, melayang saja.
+        const float HeightM = 0.75f, PointerHeightM = 0.5f, BallM = 0.2f, BobM = 0.04f, BobHz = 0.8f;
         const float TextEverySeconds = 0.2f;
         const float PointerLabelClearanceM = 0.23f, FallbackLabelClearanceM = 0.18f;
         const float ScalePerMeter = 0.0005f, MinScale = 0.0008f, MaxScale = 0.004f;
