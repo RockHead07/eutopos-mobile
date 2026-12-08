@@ -17,7 +17,7 @@ Pembaruan pose dunia ARCore terdokumentasi. Overlay berbasis frustum memberi ump
 
 **Instruksi handoff.** Setelah perbaikan memenuhi bukti penutupan, catat hasilnya di **Pengujian** atau di tiket terkait, lalu **hapus seluruh entri yang selesai dari daftar ini sebelum lanjut**. Pertahankan entri yang buktinya masih kurang. Kalau semua entri sudah terhapus, tulis `Tidak ada gap aktif` di bawah instruksi ini.
 
-- **Pemulihan setelah notifikasi, tracking putus, dan draf di HP.** Pada uji lapangan, pengguna melaporkan piramida hilang saat notifikasi baterai rendah muncul, sementara hitungan foto tetap ada. Jalur jeda sebelumnya langsung membuka segmen kosong. Hapus setelah APK diuji di HP dan terbukti notifikasi singkat mempertahankan piramida saat pose pulih, kedua mode rana berhenti saat gangguan, tracking yang benar-benar putus menghasilkan segmen baru, dan draf tetap terbuka setelah keluar.
+- **Pemulihan setelah notifikasi, tracking putus, dan draf di HP.** Pada uji lapangan, pengguna melaporkan piramida hilang saat notifikasi baterai rendah muncul, sementara hitungan foto tetap ada. Jalur jeda sebelumnya langsung membuka segmen kosong. Hapus setelah APK diuji di HP dan terbukti notifikasi singkat mempertahankan piramida saat pose pulih, kedua mode rana berhenti saat gangguan, tracking yang benar-benar putus menghasilkan segmen baru, dan draf tetap terbuka setelah keluar. Perbaikan overlay redup untuk segmen yang masih satu kerangka sudah masuk dan menunggu uji HP.
 - **Drift perlahan dan arah kamera.** Replay pergeseran 2,5 m selama lima detik tidak membuka segmen baru. Hapus setelah pengujian kembali ke patokan fisik yang sama mengukur galat posisi dan arah, lalu hasilnya memenuhi batas yang ditetapkan untuk pilot.
 - **Batas area dan cakupan.** Pilihan area menentukan tujuan unggah. Overlay belum mengetahui posisi absolut atau permukaan yang terlewat. Hapus setelah uji lapangan membuktikan cara pemeta mengenali batas dan memeriksa cakupan di ruas uji.
 - **Waktu pose dan ketajaman JPEG.** Pose, gambar CPU, dan timestamp event diambil lewat jalur yang perlu diperiksa di perangkat. Hapus setelah uji saat diam, berjalan, dan berputar menunjukkan pose cocok dengan gambar serta JPEG yang dipakai cukup tajam untuk rekonstruksi.
@@ -35,6 +35,10 @@ Pembaruan pose dunia ARCore terdokumentasi. Overlay berbasis frustum memberi ump
 - HP belum terhubung saat verifikasi. Build belum dipasang, pemulihan sesi lama dan UI belum dibuktikan pada perangkat, dan unggahan ke server belum diuji pada putaran ini.
 - Pada 28 November, replay callback jeda lama membuka segmen baru meski pose sebelum dan sesudah identik. Setelah perbaikan, 188 tes EditMode lulus. Empat kasus tambahan memeriksa pose dekat, pose yang meloncat, dan batas toleransi tracking satu detik setelah kembali. Tampilan saat notifikasi baterai rendah masih menunggu uji HP.
 - Build Android 28 November berhasil. APK `Builds/eutopos-capture.apk` berukuran 32.733.006 byte dan masih memakai ID `com.rockhead07.eutopos.capture` serta ikon lensa. SHA-256 `41015140689af3b86c3a19d1560994974129e8fe4155b29b55d1c1692a9150ba`. HP belum terhubung saat verifikasi build ini.
+
+- Pada 8 Desember, 227 tes EditMode lulus sebelum perubahan overlay segmen. RED Task A mencatat 7 kegagalan karena `FrameEpoch` belum tersedia. RED Task B mencatat 5 kegagalan karena kebijakan overlay dan pesan belum tersedia. Suite akhir meluluskan 239 tes, 0 gagal, 0 dilewati. Pengujian otomatis mencakup pemulihan dekat dan jauh, lonjakan, jeda, pergantian epoch, serta teks pemberitahuan. Warna overlay dan perilaku HUD setelah tracking pulih masih menunggu uji HP.
+
+- Build Android untuk overlay segmen selesai dengan exit 0. APK `Builds/eutopos-capture.apk` berukuran 35.494.904 byte. SHA-256 `87d041d20ed599dc54d54710d6c37a7b04f99962b2c9335f70de844dd9ef6939`. APK belum dipasang pada HP.
 
 ## Pemeriksaan di perangkat
 

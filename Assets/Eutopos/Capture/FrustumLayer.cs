@@ -12,6 +12,7 @@ namespace Eutopos.Capture
         static readonly Color32 Orange = new Color32(255, 160, 72, 255);
         static readonly Color32 Yellow = new Color32(255, 229, 110, 255);
         static readonly Color32 Blue = new Color32(103, 190, 255, 255);
+        static readonly Color32 Gray = new Color32(150, 150, 150, 255);
         static readonly int[] Edges = { 0, 1, 0, 2, 0, 3, 0, 4, 1, 2, 2, 3, 3, 4, 4, 1 };
 
         readonly List<Vector3> vertices = new List<Vector3>();
@@ -30,20 +31,23 @@ namespace Eutopos.Capture
             draw.receiveShadows = false;
         }
 
-        public void Rebuild(IReadOnlyList<FrameRecord> mapping, IReadOnlyList<FrameRecord> queries, int segment)
+        public void Rebuild(IReadOnlyList<FrameRecord> mapping, IReadOnlyList<FrameRecord> queries, OverlaySegments overlay)
         {
             vertices.Clear();
             colors.Clear();
             indices.Clear();
+            int segment = overlay.Current;
+            int lastMap = mapping.Count - 1;
+            while (lastMap >= 0 && mapping[lastMap].Segment != segment) lastMap--;
             for (int i = 0; i < mapping.Count; i++)
             {
                 var photo = mapping[i];
-                if (photo.Segment != segment) continue;
-                Color32 color = i == mapping.Count - 1 ? Yellow : photo.Segment == 0 ? Green : Orange;
+                if (!overlay.Shows(photo.Segment)) continue;
+                Color32 color = photo.Segment != segment ? Gray : i == lastMap ? Yellow : segment == 0 ? Green : Orange;
                 Add(photo, color);
             }
             foreach (var photo in queries)
-                if (photo.Segment == segment) Add(photo, Blue);
+                if (overlay.Shows(photo.Segment)) Add(photo, photo.Segment == segment ? Blue : Gray);
 
             mesh.Clear();
             mesh.SetVertices(vertices);

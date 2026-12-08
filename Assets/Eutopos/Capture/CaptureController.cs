@@ -38,6 +38,9 @@ namespace Eutopos.Capture
         PointLayer points;
         PoseContinuity continuity;
         CaptureTrackingGate trackingGate;
+        readonly OverlaySegments overlay = new OverlaySegments();
+        bool segmentNoticePending;
+        string resumeSegmentNotice;
         CaptureSession session;
         string workspace, configError, appToken;
         VpsConfig config;
@@ -281,6 +284,11 @@ namespace Eutopos.Capture
             trackingGate = new CaptureTrackingGate();
             baseSegment = reopening ? session.Records(MapRole).Concat(session.Records(TestRole))
                 .Select(photo => photo.Segment + 1).DefaultIfEmpty(0).Max() : 0;
+            overlay.Start(CurrentSegment, continuity.FrameEpoch);
+            segmentNoticePending = false;
+            resumeSegmentNotice = reopening
+                ? CaptureHudPolicy.SegmentNotice(false, session.Count(MapRole) + session.Count(TestRole), true)
+                : null;
             if (baseSegment > 0) trackingGate.Interrupt();
             auto = true;
             autoPaused = false;
@@ -316,6 +324,11 @@ namespace Eutopos.Capture
                 onResume: () =>
                 {
                     trackingGate.ConfirmResume();
+                    if (!trackingGate.NeedsResume && resumeSegmentNotice != null)
+                    {
+                        SetNotice(resumeSegmentNotice, 8);
+                        resumeSegmentNotice = null;
+                    }
                     UpdateHud();
                 });
             RebuildFrustums();
@@ -456,6 +469,9 @@ namespace Eutopos.Capture
             bool trackingChanged = tracking != isTracking;
             tracking = isTracking;
             continuity.Observe(position, now, tracking);
+            bool segmentChanged = overlay.Current != CurrentSegment;
+            bool oldSegmentsDropped = overlay.Observe(CurrentSegment, continuity.FrameEpoch);
+            segmentNoticePending |= segmentChanged;
             bool eventDetected = continuity.Event != null;
             if (continuity.Event == "tracking_lost")
             {
@@ -467,7 +483,20 @@ namespace Eutopos.Capture
             }
             trackingGate.Observe(now, tracking, eventDetected);
             if (!trackingGate.CanCapture) StopShot();
-            if (eventDetected)
+            if (tracking && segmentNoticePending)
+            {
+                // Tunggu sampel tracking pertama, lalu simpan pesan sampai banner resume ditutup.
+                segmentNoticePending = false;
+                int hiddenPhotos = 0;
+                bool previousKept = false;
+                foreach (var photo in session.Records(MapRole).Concat(session.Records(TestRole)))
+                {
+                    if (!overlay.Shows(photo.Segment)) hiddenPhotos++;
+                    else if (photo.Segment != CurrentSegment) previousKept = true;
+                }
+                resumeSegmentNotice = CaptureHudPolicy.SegmentNotice(previousKept, hiddenPhotos, false);
+            }
+            if (eventDetected || oldSegmentsDropped)
             {
                 RebuildFrustums();
                 UpdateHud();
@@ -599,7 +628,7 @@ namespace Eutopos.Capture
             }
         }
 
-        void RebuildFrustums() => frustums.Rebuild(session.Records(MapRole), session.Records(TestRole), CurrentSegment);
+        void RebuildFrustums() => frustums.Rebuild(session.Records(MapRole), session.Records(TestRole), overlay);
 
         void SetNotice(string message, double seconds = 2, bool warning = true)
         {
