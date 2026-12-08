@@ -1,5 +1,7 @@
 using System;
 using Eutopos.Core;
+using Eutopos.Core.Capture;
+using Stopwatch = System.Diagnostics.Stopwatch;
 using Unity.Collections;
 using UnityEngine;
 using UnityEngine.XR.ARFoundation;
@@ -14,6 +16,7 @@ namespace Eutopos.App
         public UnityEngine.Vector3 CamPosU;
         public UnityEngine.Vector3 CamFwdU;
         public UnityEngine.Quaternion CamRotU;
+        public double ConvertMs, RotateMs, EncodeMs, MainMs;
         public long TimestampNs;
         public float CapturedAtS;      // Time.realtimeSinceStartup saat frame diambil
     }
@@ -69,8 +72,10 @@ namespace Eutopos.App
             CapturedFrame frame;
             string error;
             // done dipanggil sekali, di luar try: galat konversi tidak boleh membuat koreksi macet (scheduler.Finish)
+            long start = Stopwatch.GetTimestamp();
             try { error = Capture(args, out frame); }
             catch (Exception e) { frame = null; error = "gambar kamera gagal diproses: " + e.Message; }
+            if (frame != null) frame.MainMs = CapturePerf.ElapsedMs(start);
             done(frame, error);
         }
 
@@ -89,13 +94,19 @@ namespace Eutopos.App
                 var buffer = new NativeArray<byte>(image.GetConvertedDataSize(p), Allocator.Temp);
                 try
                 {
+                    long stage = Stopwatch.GetTimestamp();
                     image.Convert(p, buffer);
+                    double convertMs = CapturePerf.ElapsedMs(stage);
+                    stage = Stopwatch.GetTimestamp();
                     var upright = ImageOps.RotateClockwiseBottomUp(buffer.ToArray(), w, h);
+                    double rotateMs = CapturePerf.ElapsedMs(stage);
+                    stage = Stopwatch.GetTimestamp();
                     var tex = new Texture2D(h, w, TextureFormat.RGBA32, false);
                     tex.LoadRawTextureData(upright);
                     tex.Apply();
                     var jpeg = tex.EncodeToJPG(90);
                     Destroy(tex);
+                    double encodeMs = CapturePerf.ElapsedMs(stage);
                     var k = new Intrinsics(intr.focalLength.x, intr.focalLength.y, intr.principalPoint.x, intr.principalPoint.y,
                                            intr.resolution.x, intr.resolution.y)
                         .ScaledTo(w, h)
@@ -103,6 +114,7 @@ namespace Eutopos.App
                     frame = new CapturedFrame
                     {
                         Jpeg = jpeg, K = k, CamPosU = camPos, CamFwdU = camFwd,
+                        ConvertMs = convertMs, RotateMs = rotateMs, EncodeMs = encodeMs,
                         CamRotU = camRot,
                         TimestampNs = args.timestampNs ?? 0, CapturedAtS = Time.realtimeSinceStartup,
                     };

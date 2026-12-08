@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -8,6 +9,8 @@ using Eutopos.Core.Capture;
 using Newtonsoft.Json;
 using UnityEngine;
 using UnityEngine.UI;
+using UnityEngine.Profiling;
+using Stopwatch = System.Diagnostics.Stopwatch;
 using UnityEngine.XR.ARFoundation;
 using UnityEngine.XR.ARSubsystems;
 using NVector = System.Numerics.Vector3;
@@ -42,6 +45,9 @@ namespace Eutopos.Capture
         bool segmentNoticePending;
         string resumeSegmentNotice;
         CaptureSession session;
+        readonly List<float> frameSamples = new List<float>(600);
+        readonly HashSet<string> failedDiagnostics = new HashSet<string>();
+        double cameraOpenedAt, nextDiagnostic;
         string workspace, configError, appToken;
         VpsConfig config;
         ScreenView screen;
@@ -304,6 +310,9 @@ namespace Eutopos.Capture
         void ShowCamera(bool test)
         {
             Switch(test ? ScreenView.Test : ScreenView.Record);
+            cameraOpenedAt = Time.realtimeSinceStartupAsDouble;
+            nextDiagnostic = cameraOpenedAt + 5;
+            frameSamples.Clear();
             tracking = false;
             autoPaused = false;
             trackingGate.ResetStability();
@@ -419,6 +428,7 @@ namespace Eutopos.Capture
             }
             ObservePose(ToNum(arCamera.transform.position), now,
                 arSession.subsystem?.trackingState == TrackingState.Tracking);
+            SamplePerformance(now);
             if (taking && now >= shotTimeout)
             {
                 StopShot();
@@ -541,6 +551,7 @@ namespace Eutopos.Capture
                 if (manual) SetNotice(error ?? "Camera is not ready.");
                 return;
             }
+            long callbackStart = Stopwatch.GetTimestamp();
             var position = ToNum(frame.CamPosU);
             double now = Time.realtimeSinceStartupAsDouble;
             bool isTracking = arSession.subsystem?.trackingState == TrackingState.Tracking;
@@ -563,16 +574,21 @@ namespace Eutopos.Capture
 
             try
             {
+                long saveStart = Stopwatch.GetTimestamp();
                 session.Add(role, frame.Jpeg, new FrameRecord
                 {
                     TimestampNs = frame.TimestampNs, Position = position, Rotation = ToNum(frame.CamRotU),
                     Tracking = "Tracking", K = frame.K, Segment = CurrentSegment,
                 });
+                double saveMs = CapturePerf.ElapsedMs(saveStart);
                 freeBytes = Math.Max(0, freeBytes - frame.Jpeg.LongLength);
                 RebuildFrustums();
                 cameraUi?.TriggerCaptureFeedback();
                 CaptureDeviceBridge.TriggerLightHaptic();
                 UpdateHud();
+                WriteDiagnostic(CapturePerf.ShotLine(session.Count(MapRole) + session.Count(TestRole),
+                    frame.ConvertMs, frame.RotateMs, frame.EncodeMs, saveMs,
+                    frame.MainMs + CapturePerf.ElapsedMs(callbackStart)));
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException)
             {
@@ -685,6 +701,57 @@ namespace Eutopos.Capture
             cameraUi.SetUndoEnabled(count > 0 && !taking);
             cameraUi.SetFinishEnabled(!taking && count >= (isTest ? CapturePolicy.MinTestPhotos : 1));
             cameraUi.SetPointsActive(pointDisplay);
+        }
+
+        void SamplePerformance(double now)
+        {
+            frameSamples.Add(Time.unscaledDeltaTime * 1000);
+            if (now < nextDiagnostic) return;
+            nextDiagnostic = now + 5;
+            var stats = CapturePerf.FrameStats(frameSamples);
+            frameSamples.Clear();
+            if (stats.HasValue)
+                WriteDiagnostic(CapturePerf.FrameLine(now - cameraOpenedAt, session.Count(MapRole) + session.Count(TestRole),
+                    CurrentSegment, tracking, session.TrackingLosses, stats.Value, Profiler.GetMonoUsedSizeLong(),
+                    Profiler.GetMonoHeapSizeLong(), GC.CollectionCount(0), ThermalStatus()));
+        }
+
+        void WriteDiagnostic(string line)
+        {
+            if (failedDiagnostics.Contains(session.Dir)) return;
+            try
+            {
+                string dir = Path.Combine(Application.persistentDataPath, "capture-diagnostics");
+                Directory.CreateDirectory(dir);
+                File.AppendAllText(Path.Combine(dir, Path.GetFileName(session.Dir) + ".jsonl"), line + "\n");
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException ||
+                e is ArgumentException || e is System.Security.SecurityException || e is NotSupportedException)
+            {
+                failedDiagnostics.Add(session.Dir);
+                Debug.LogWarning("Capture diagnostics could not be written.");
+            }
+        }
+
+        static int ThermalStatus()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            try
+            {
+                using var version = new AndroidJavaClass("android.os.Build$VERSION");
+                if (version.GetStatic<int>("SDK_INT") < 29) return -1;
+                using var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+                using var activity = player.GetStatic<AndroidJavaObject>("currentActivity");
+                using var power = activity?.Call<AndroidJavaObject>("getSystemService", "power");
+                return power?.Call<int>("getCurrentThermalStatus") ?? -1;
+            }
+            catch (AndroidJavaException)
+            {
+                return -1;
+            }
+#else
+            return -1;
+#endif
         }
 
         long AvailableStorage()
@@ -875,11 +942,16 @@ namespace Eutopos.Capture
         void OnApplicationPause(bool isPaused)
         {
             paused = isPaused;
-            if (!isPaused) return;
+            if (!isPaused)
+            {
+                if (IsCamera) nextDiagnostic = Time.realtimeSinceStartupAsDouble + 5;
+                return;
+            }
             StopShot();
             if (IsCamera)
             {
                 continuity.Suspend();
+                frameSamples.Clear();
                 tracking = false;
                 trackingGate.Interrupt();
                 frustums.gameObject.SetActive(false);
