@@ -516,7 +516,8 @@ namespace Eutopos.Capture
 
         void RequestShot(bool manual)
         {
-            if (!IsCamera || taking || paused || !trackingGate.CanCapture || (ui != null && ui.IsModalOpen)) return;
+            if (!IsCamera || taking || paused || frameCapture.IsEncoding || !trackingGate.CanCapture ||
+                (ui != null && ui.IsModalOpen)) return;
             bool test = screen == ScreenView.Test;
             string role = CurrentRole;
             var photos = session.Records(role);
@@ -538,14 +539,31 @@ namespace Eutopos.Capture
             int current = revision;
             taking = true;
             shotTimeout = Time.realtimeSinceStartupAsDouble + 2;
-            frameCapture.Request((frame, error) => ReceivePhoto(current, role, frame, error, manual));
+            frameCapture.Request((frame, error) => ReceivePhoto(current, role, frame, error, manual),
+                frame => CheckShotPose(ToNum(frame.CamPosU)));
             UpdateHud();
+        }
+
+        bool CheckShotPose(NVector position)
+        {
+            double now = Time.realtimeSinceStartupAsDouble;
+            bool isTracking = arSession.subsystem?.trackingState == TrackingState.Tracking;
+            // Callback kamera dapat tiba sebelum Update melihat posisi baru.
+            if (isTracking && !continuity.WouldJump(position, now)) return true;
+            ObservePose(position, now, isTracking);
+            return false;
         }
 
         void ReceivePhoto(int current, string role, CapturedFrame frame, string error, bool manual)
         {
+            if (revision != current) return;
             taking = false;
-            if (revision != current || !IsCamera || paused || !trackingGate.CanCapture || (ui != null && ui.IsModalOpen)) return;
+            if (!IsCamera || paused || !trackingGate.CanCapture || (ui != null && ui.IsModalOpen)) return;
+            if (Time.realtimeSinceStartupAsDouble >= shotTimeout)
+            {
+                SetNotice("Camera did not return a photo.");
+                return;
+            }
             if (frame == null)
             {
                 if (manual) SetNotice(error ?? "Camera is not ready.");
@@ -553,14 +571,7 @@ namespace Eutopos.Capture
             }
             long callbackStart = Stopwatch.GetTimestamp();
             var position = ToNum(frame.CamPosU);
-            double now = Time.realtimeSinceStartupAsDouble;
-            bool isTracking = arSession.subsystem?.trackingState == TrackingState.Tracking;
-            // Callback kamera dapat tiba sebelum Update melihat posisi baru.
-            if (!isTracking || continuity.WouldJump(position, now))
-            {
-                ObservePose(position, now, isTracking);
-                return;
-            }
+            if (!CheckShotPose(ToNum(arCamera.transform.position))) return;
             if (role == TestRole)
             {
                 var decision = CapturePolicy.TestShot(true, continuity.Speed, position,
@@ -697,7 +708,8 @@ namespace Eutopos.Capture
             cameraUi.SetModeSwitcher(visible: !isTest, autoMode: auto, locked: trackingGate.NeedsResume);
             var shutterMode = CaptureHudPolicy.ShutterMode(isTest, auto, autoPaused, trackingGate.CanCapture);
             float autoProgress = shutterMode == ShutterVisualMode.AutoActive ? ComputeAutoProgress() : 0f;
-            cameraUi.SetShutterState(shutterMode, autoProgress, interactable: !taking && trackingGate.CanCapture);
+            cameraUi.SetShutterState(shutterMode, autoProgress,
+                interactable: !taking && !frameCapture.IsEncoding && trackingGate.CanCapture);
             cameraUi.SetUndoEnabled(count > 0 && !taking);
             cameraUi.SetFinishEnabled(!taking && count >= (isTest ? CapturePolicy.MinTestPhotos : 1));
             cameraUi.SetPointsActive(pointDisplay);
@@ -950,6 +962,7 @@ namespace Eutopos.Capture
             StopShot();
             if (IsCamera)
             {
+                revision++;
                 continuity.Suspend();
                 frameSamples.Clear();
                 tracking = false;
