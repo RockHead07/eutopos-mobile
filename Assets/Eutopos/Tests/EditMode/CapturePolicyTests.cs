@@ -161,6 +161,75 @@ namespace Eutopos.Core.Tests
         }
 
         [Test]
+        public void TrackingLossRecoveredNearbyKeepsFrameEpoch()
+        {
+            var continuity = new PoseContinuity();
+            continuity.Observe(Vector3.Zero, 0, true);
+            continuity.Observe(Vector3.Zero, 0.2, false);
+            continuity.Observe(0.2f * Vector3.UnitX, 2, true);
+            Assert.That(continuity.Segment, Is.EqualTo(1));
+            Assert.That(continuity.FrameEpoch, Is.Zero);
+        }
+
+        [TestCase(2f)]
+        [TestCase(PoseContinuity.MinJumpM)]
+        public void TrackingLossRecoveredFarAdvancesFrameEpoch(float distance)
+        {
+            var continuity = new PoseContinuity();
+            continuity.Observe(Vector3.Zero, 0, true);
+            continuity.Observe(Vector3.Zero, 0.2, false);
+            continuity.Observe(distance * Vector3.UnitX, 2, true);
+            Assert.That(continuity.Segment, Is.EqualTo(1));
+            Assert.That(continuity.FrameEpoch, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void PositionJumpAdvancesFrameEpoch()
+        {
+            var continuity = new PoseContinuity();
+            continuity.Observe(Vector3.Zero, 0, true);
+            continuity.Observe(2 * Vector3.UnitX, 0.2, true);
+            Assert.That(continuity.Segment, Is.EqualTo(1));
+            Assert.That(continuity.FrameEpoch, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void PauseRecoveredNearbyKeepsSegmentAndFrameEpoch()
+        {
+            var continuity = new PoseContinuity();
+            continuity.Observe(Vector3.Zero, 0, true);
+            continuity.Suspend();
+            continuity.Observe(Vector3.Zero, 10, false);
+            continuity.Observe(0.2f * Vector3.UnitX, 10.2, true);
+            Assert.That(continuity.Segment, Is.Zero);
+            Assert.That(continuity.FrameEpoch, Is.Zero);
+        }
+
+        [Test]
+        public void FrameEpochDecidedOnlyOnceAfterRecovery()
+        {
+            var continuity = new PoseContinuity();
+            continuity.Observe(Vector3.Zero, 0, true);
+            continuity.Observe(Vector3.Zero, 0.2, false);
+            continuity.Observe(0.2f * Vector3.UnitX, 2, true);
+            continuity.Observe(0.6f * Vector3.UnitX, 3, true);
+            Assert.That(continuity.Segment, Is.EqualTo(1));
+            Assert.That(continuity.FrameEpoch, Is.Zero);
+        }
+
+        [Test]
+        public void RecoveryWithoutATrustedAnchorAdvancesFrameEpoch()
+        {
+            var continuity = new PoseContinuity();
+            continuity.Observe(Vector3.Zero, 0, true);
+            continuity.Observe(2 * Vector3.UnitX, 0.2, true);
+            continuity.Observe(2 * Vector3.UnitX, 0.3, false);
+            continuity.Observe(2 * Vector3.UnitX, 2, true);
+            Assert.That(continuity.Segment, Is.EqualTo(2));
+            Assert.That(continuity.FrameEpoch, Is.EqualTo(2));
+        }
+
+        [Test]
         public void DistanceAddsEachConsecutivePhotoPosition()
         {
             var frames = new[]

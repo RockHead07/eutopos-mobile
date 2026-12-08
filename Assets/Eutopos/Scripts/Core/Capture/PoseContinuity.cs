@@ -9,10 +9,12 @@ namespace Eutopos.Core.Capture
         public const float MinJumpSpeedMps = 1.4f;
         const double ResumeTrackingGraceS = 1;
         public int Segment { get; private set; }
+        public int FrameEpoch { get; private set; }
         public string Event { get; private set; }
         public float Speed { get; private set; }
 
         Vector3 previousPosition;
+        Vector3? lastTrustedPosition;
         double previousTime;
         bool hasSample, waitingForConfirmation, checkingResume;
         double? resumeTrackingLostAt;
@@ -34,6 +36,13 @@ namespace Eutopos.Core.Capture
                 if (!tracking) return false;
             }
 
+            if (!hasSample && waitingForConfirmation)
+            {
+                if (lastTrustedPosition is not Vector3 anchor || Vector3.Distance(position, anchor) >= MinJumpM)
+                    FrameEpoch++;
+                lastTrustedPosition = null;
+            }
+
             if (hasSample && now > previousTime)
             {
                 float distance = Vector3.Distance(position, previousPosition);
@@ -42,11 +51,14 @@ namespace Eutopos.Core.Capture
                 if (waitingForConfirmation)
                 {
                     Segment++;
+                    FrameEpoch++;
+                    lastTrustedPosition = null;
                     Event = "position_jump";
                 }
             }
 
             bool trusted = !waitingForConfirmation;
+            if (trusted) lastTrustedPosition = position;
             checkingResume = false;
             resumeTrackingLostAt = null;
             previousPosition = position;
@@ -76,6 +88,7 @@ namespace Eutopos.Core.Capture
             if (!hasSample) return;
             Segment++;
             waitingForConfirmation = true;
+            // Pose tepercaya terakhir tetap menjadi jangkar sampai sampel tracking berikutnya.
             hasSample = false;
             checkingResume = false;
             resumeTrackingLostAt = null;
