@@ -124,6 +124,18 @@ namespace Eutopos.Core.Capture
             return $"Finish session and start upload? {mapCount} map {mapNoun} and {testCount} test {testNoun} are ready to package.";
         }
 
+        public static string SegmentNotice(bool previousKept, int hiddenPhotos, bool reopened)
+        {
+            if (reopened && hiddenPhotos > 0)
+                return "Draft reopened. Earlier frames are hidden because a new AR session uses a new coordinate frame.";
+            if (previousKept)
+                return "New segment. Gray frames are earlier photos at approximate positions.";
+            if (hiddenPhotos > 0)
+                return $"New segment. {hiddenPhotos} earlier photos are saved. Their frames are hidden because " +
+                    "their position could not be confirmed.";
+            return null;
+        }
+
         public static string TelemetryLine(bool isTestStage, int count, float distanceM)
         {
             if (isTestStage) return $"{count} / {CapturePolicy.MinTestPhotos} test photos";
