@@ -91,6 +91,24 @@ namespace Eutopos.Core.Tests
             Assert.That(Letters(dst), Is.EqualTo("FCEBDA"));
         }
 
+        [TestCase(3, 2)]
+        [TestCase(4, 3)]
+        public void RotateIntoBufferMatchesAllocatingVersion(int width, int height)
+        {
+            var source = new byte[width * height * 4];
+            for (int i = 0; i < source.Length; i++) source[i] = (byte)(i + 1);
+            var destination = new byte[source.Length];
+            ImageOps.RotateClockwiseBottomUp(source, width, height, destination);
+            Assert.That(destination, Is.EqualTo(ImageOps.RotateClockwiseBottomUp(source, width, height)));
+        }
+
+        [Test]
+        public void RotateIntoBufferRejectsWrongSize()
+        {
+            Assert.Throws<System.ArgumentException>(() => ImageOps.RotateClockwiseBottomUp(new byte[24], 3, 2, new byte[20]));
+            Assert.Throws<System.ArgumentException>(() => ImageOps.RotateClockwiseBottomUp(new byte[20], 3, 2, new byte[24]));
+        }
+
         static byte[] Px(params char[] letters)
         {
             var b = new byte[letters.Length * 4];

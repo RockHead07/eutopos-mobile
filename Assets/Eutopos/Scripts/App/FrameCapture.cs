@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using Eutopos.Core;
 using Eutopos.Core.Capture;
 using Stopwatch = System.Diagnostics.Stopwatch;
@@ -30,6 +31,7 @@ namespace Eutopos.App
 
         Action<CapturedFrame, string> pending;
         bool configured;
+        byte[] conversionBuffer, rotationBuffer;
 
         /// <summary>Dipanggil sekali setelah AddComponent (OnEnable berjalan sebelum field bisa diisi).</summary>
         public void Init(ARCameraManager cameraManager, Camera arCamera)
@@ -91,36 +93,41 @@ namespace Eutopos.App
             {
                 int w = image.width, h = image.height;
                 var p = new XRCpuImage.ConversionParams(image, TextureFormat.RGBA32, XRCpuImage.Transformation.None);
-                var buffer = new NativeArray<byte>(image.GetConvertedDataSize(p), Allocator.Temp);
-                try
+                long stage = Stopwatch.GetTimestamp();
+                int size = image.GetConvertedDataSize(p);
+                if (conversionBuffer == null || conversionBuffer.Length != size)
                 {
-                    long stage = Stopwatch.GetTimestamp();
-                    image.Convert(p, buffer);
-                    double convertMs = CapturePerf.ElapsedMs(stage);
-                    stage = Stopwatch.GetTimestamp();
-                    var upright = ImageOps.RotateClockwiseBottomUp(buffer.ToArray(), w, h);
-                    double rotateMs = CapturePerf.ElapsedMs(stage);
-                    stage = Stopwatch.GetTimestamp();
-                    var tex = new Texture2D(h, w, TextureFormat.RGBA32, false);
-                    tex.LoadRawTextureData(upright);
-                    tex.Apply();
-                    var jpeg = tex.EncodeToJPG(90);
-                    Destroy(tex);
-                    double encodeMs = CapturePerf.ElapsedMs(stage);
-                    var k = new Intrinsics(intr.focalLength.x, intr.focalLength.y, intr.principalPoint.x, intr.principalPoint.y,
-                                           intr.resolution.x, intr.resolution.y)
-                        .ScaledTo(w, h)
-                        .RotatedClockwise();
-                    frame = new CapturedFrame
-                    {
-                        Jpeg = jpeg, K = k, CamPosU = camPos, CamFwdU = camFwd,
-                        ConvertMs = convertMs, RotateMs = rotateMs, EncodeMs = encodeMs,
-                        CamRotU = camRot,
-                        TimestampNs = args.timestampNs ?? 0, CapturedAtS = Time.realtimeSinceStartup,
-                    };
-                    return null;
+                    conversionBuffer = new byte[size];
+                    rotationBuffer = new byte[size];
                 }
-                finally { buffer.Dispose(); }
+                // Pin hanya selama Convert. Kedua buffer dipakai ulang setelah panggilan selesai.
+                var pinned = GCHandle.Alloc(conversionBuffer, GCHandleType.Pinned);
+                try { image.Convert(p, pinned.AddrOfPinnedObject(), conversionBuffer.Length); }
+                finally { pinned.Free(); }
+
+                double convertMs = CapturePerf.ElapsedMs(stage);
+                stage = Stopwatch.GetTimestamp();
+                ImageOps.RotateClockwiseBottomUp(conversionBuffer, w, h, rotationBuffer);
+                double rotateMs = CapturePerf.ElapsedMs(stage);
+                stage = Stopwatch.GetTimestamp();
+                var tex = new Texture2D(h, w, TextureFormat.RGBA32, false);
+                tex.LoadRawTextureData(rotationBuffer);
+                tex.Apply();
+                var jpeg = tex.EncodeToJPG(90);
+                Destroy(tex);
+                double encodeMs = CapturePerf.ElapsedMs(stage);
+                var k = new Intrinsics(intr.focalLength.x, intr.focalLength.y, intr.principalPoint.x, intr.principalPoint.y,
+                                       intr.resolution.x, intr.resolution.y)
+                    .ScaledTo(w, h)
+                    .RotatedClockwise();
+                frame = new CapturedFrame
+                {
+                    Jpeg = jpeg, K = k, CamPosU = camPos, CamFwdU = camFwd,
+                    ConvertMs = convertMs, RotateMs = rotateMs, EncodeMs = encodeMs,
+                    CamRotU = camRot,
+                    TimestampNs = args.timestampNs ?? 0, CapturedAtS = Time.realtimeSinceStartup,
+                };
+                return null;
             }
             finally { image.Dispose(); }
         }

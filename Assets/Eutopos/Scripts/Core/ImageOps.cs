@@ -10,9 +10,18 @@ namespace Eutopos.Core
         /// </summary>
         public static byte[] RotateClockwiseBottomUp(byte[] src, int width, int height)
         {
-            if (src.Length != width * height * 4) throw new ArgumentException("ukuran buffer tidak cocok");
-            int nw = height, nh = width;
             var dst = new byte[src.Length];
+            RotateClockwiseBottomUp(src, width, height, dst);
+            return dst;
+        }
+
+        public static void RotateClockwiseBottomUp(byte[] src, int width, int height, byte[] dst)
+        {
+            long pixelCount = (long)width * height;
+            if (width <= 0 || height <= 0 || pixelCount > int.MaxValue / 4 ||
+                src.Length != pixelCount * 4 || dst.Length != src.Length || ReferenceEquals(src, dst))
+                throw new ArgumentException("ukuran atau kepemilikan buffer tidak cocok");
+            int nw = height, nh = width;
             for (int vp = 0; vp < nh; vp++)
             {
                 for (int up = 0; up < nw; up++)
@@ -23,7 +32,6 @@ namespace Eutopos.Core
                     dst[d] = src[s]; dst[d + 1] = src[s + 1]; dst[d + 2] = src[s + 2]; dst[d + 3] = src[s + 3];
                 }
             }
-            return dst;
         }
     }
 }
