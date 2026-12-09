@@ -143,12 +143,22 @@ namespace Eutopos.Core.Tests
         {
             Assert.That(CaptureHudPolicy.SegmentNotice(true, 0, false),
                 Is.EqualTo("New segment. Gray frames are earlier photos at approximate positions."));
+            Assert.That(CaptureHudPolicy.SegmentNotice(true, 0, false, true),
+                Is.EqualTo("Position corrected. Gray frames are earlier photos at approximate positions."));
             Assert.That(CaptureHudPolicy.SegmentNotice(false, 3, false), Is.EqualTo(
                 "New segment. 3 earlier photos are saved. Their frames are hidden because their position could not be confirmed."));
             Assert.That(CaptureHudPolicy.SegmentNotice(false, 3, true), Is.EqualTo(
                 "Draft reopened. Earlier frames are hidden because a new AR session uses a new coordinate frame."));
             Assert.That(CaptureHudPolicy.SegmentNotice(false, 0, false), Is.Null);
             Assert.That(CaptureHudPolicy.SegmentNotice(false, 0, true), Is.Null);
+        }
+
+        [Test]
+        public void SegmentNoticePositionCorrectedRespectsReopenedAndEmptyHistory()
+        {
+            Assert.That(CaptureHudPolicy.SegmentNotice(true, 3, true, true), Is.EqualTo(
+                "Draft reopened. Earlier frames are hidden because a new AR session uses a new coordinate frame."));
+            Assert.That(CaptureHudPolicy.SegmentNotice(false, 0, false, true), Is.Null);
         }
 
         [Test]

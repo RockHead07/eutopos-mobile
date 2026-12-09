@@ -43,6 +43,7 @@ namespace Eutopos.Capture
         CaptureTrackingGate trackingGate;
         readonly OverlaySegments overlay = new OverlaySegments();
         bool segmentNoticePending;
+        bool positionCorrectedPending;
         string resumeSegmentNotice;
         CaptureSession session;
         readonly List<float> frameSamples = new List<float>(600);
@@ -292,6 +293,7 @@ namespace Eutopos.Capture
                 .Select(photo => photo.Segment + 1).DefaultIfEmpty(0).Max() : 0;
             overlay.Start(CurrentSegment, continuity.FrameEpoch);
             segmentNoticePending = false;
+            positionCorrectedPending = false;
             resumeSegmentNotice = reopening
                 ? CaptureHudPolicy.SegmentNotice(false, session.Count(MapRole) + session.Count(TestRole), true)
                 : null;
@@ -480,8 +482,9 @@ namespace Eutopos.Capture
             tracking = isTracking;
             continuity.Observe(position, now, tracking);
             bool segmentChanged = overlay.Current != CurrentSegment;
-            bool oldSegmentsDropped = overlay.Observe(CurrentSegment, continuity.FrameEpoch);
+            bool epochChanged = overlay.Observe(CurrentSegment, continuity.FrameEpoch);
             segmentNoticePending |= segmentChanged;
+            positionCorrectedPending |= epochChanged;
             bool eventDetected = continuity.Event != null;
             if (continuity.Event == "tracking_lost")
             {
@@ -497,6 +500,8 @@ namespace Eutopos.Capture
             {
                 // Tunggu sampel tracking pertama, lalu simpan pesan sampai banner resume ditutup.
                 segmentNoticePending = false;
+                bool positionCorrected = positionCorrectedPending;
+                positionCorrectedPending = false;
                 int hiddenPhotos = 0;
                 bool previousKept = false;
                 foreach (var photo in session.Records(MapRole).Concat(session.Records(TestRole)))
@@ -504,9 +509,9 @@ namespace Eutopos.Capture
                     if (!overlay.Shows(photo.Segment)) hiddenPhotos++;
                     else if (photo.Segment != CurrentSegment) previousKept = true;
                 }
-                resumeSegmentNotice = CaptureHudPolicy.SegmentNotice(previousKept, hiddenPhotos, false);
+                resumeSegmentNotice = CaptureHudPolicy.SegmentNotice(previousKept, hiddenPhotos, false, positionCorrected);
             }
-            if (eventDetected || oldSegmentsDropped)
+            if (eventDetected || epochChanged)
             {
                 RebuildFrustums();
                 UpdateHud();

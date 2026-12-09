@@ -124,10 +124,12 @@ namespace Eutopos.Core.Capture
             return $"Finish session and start upload? {mapCount} map {mapNoun} and {testCount} test {testNoun} are ready to package.";
         }
 
-        public static string SegmentNotice(bool previousKept, int hiddenPhotos, bool reopened)
+        public static string SegmentNotice(bool previousKept, int hiddenPhotos, bool reopened, bool positionCorrected = false)
         {
             if (reopened && hiddenPhotos > 0)
                 return "Draft reopened. Earlier frames are hidden because a new AR session uses a new coordinate frame.";
+            if (positionCorrected && previousKept && !reopened)
+                return "Position corrected. Gray frames are earlier photos at approximate positions.";
             if (previousKept)
                 return "New segment. Gray frames are earlier photos at approximate positions.";
             if (hiddenPhotos > 0)
