@@ -18,16 +18,11 @@ namespace Eutopos.Core.Capture
 
         public bool Observe(int segment, int frameEpoch)
         {
-            if (frameEpoch == epoch)
-            {
-                shown.Add(segment);
-                Current = segment;
-                return false;
-            }
-
-            bool dropped = shown.Count > (shown.Contains(segment) ? 1 : 0);
-            Start(segment, frameEpoch);
-            return dropped;
+            shown.Add(segment);
+            Current = segment;
+            if (frameEpoch == epoch) return false;
+            epoch = frameEpoch;
+            return true;
         }
 
         public bool Shows(int segment) => shown.Contains(segment);

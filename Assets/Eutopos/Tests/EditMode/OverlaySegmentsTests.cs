@@ -17,14 +17,13 @@ namespace Eutopos.Core.Tests
         }
 
         [Test]
-        public void NewEpochShowsOnlyNewSegment()
+        public void NewEpochKeepsEarlierSegments()
         {
             var overlay = new OverlaySegments();
             overlay.Start(0, 0);
             overlay.Observe(1, 0);
             overlay.Observe(2, 1);
-            Assert.That(overlay.Shows(0) || overlay.Shows(1), Is.False);
-            Assert.That(overlay.Shows(2), Is.True);
+            Assert.That(overlay.Shows(0) && overlay.Shows(1) && overlay.Shows(2), Is.True);
             Assert.That(overlay.Current, Is.EqualTo(2));
         }
 
@@ -40,11 +39,11 @@ namespace Eutopos.Core.Tests
         }
 
         [Test]
-        public void ObserveReportsWhenOldSegmentsAreDropped()
+        public void ObserveReportsEpochChangeOnce()
         {
             var overlay = new OverlaySegments();
             overlay.Start(0, 0);
-            Assert.That(overlay.Observe(0, 1), Is.False);
+            Assert.That(overlay.Observe(0, 1), Is.True);
             Assert.That(overlay.Observe(1, 1), Is.False);
             Assert.That(overlay.Observe(1, 2), Is.True);
             Assert.That(overlay.Observe(2, 2), Is.False);
