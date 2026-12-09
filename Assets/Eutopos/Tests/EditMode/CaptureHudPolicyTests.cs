@@ -162,6 +162,66 @@ namespace Eutopos.Core.Tests
         }
 
         [Test]
+        public void SegmentNoticeStateKeepsPositionCorrectedAcrossTrackingFlickerBeforeResume()
+        {
+            var overlay = new OverlaySegments();
+            overlay.Start(0, 0);
+            var mapPhotos = new[] { new FrameRecord { Segment = 0 } };
+            var testPhotos = Array.Empty<FrameRecord>();
+            var state = new SegmentNoticeState();
+            state.Reset(reopened: false, existingPhotos: 0);
+
+            // Lompatan posisi (epoch 0 -> 1, segmen 0 -> 1)
+            bool epochChanged = overlay.Observe(1, 1);
+            Assert.That(state.NeedsNoticeUpdate(tracking: true, segmentChanged: true, epochChanged: epochChanged), Is.True);
+            state.UpdateNotice(mapPhotos, testPhotos, overlay, baseSegment: 0);
+
+            // Frame stabil berikutnya tidak mengulang hitung
+            Assert.That(state.NeedsNoticeUpdate(tracking: true, segmentChanged: false, epochChanged: false), Is.False);
+
+            // Tracking berkedip sebelum pengguna menekan Resume (epoch tetap 1, segmen 1 -> 2)
+            bool flickerEpoch = overlay.Observe(2, 1);
+            Assert.That(state.NeedsNoticeUpdate(tracking: false, segmentChanged: true, epochChanged: flickerEpoch), Is.False);
+            Assert.That(state.NeedsNoticeUpdate(tracking: true, segmentChanged: false, epochChanged: false), Is.True);
+            state.UpdateNotice(mapPhotos, testPhotos, overlay, baseSegment: 0);
+
+            Assert.That(state.ConsumeOnResume(), Is.EqualTo(
+                "Position corrected. Gray frames are earlier photos at approximate positions."));
+
+            // Setelah Resume, putus tracking dekat tanpa perubahan epoch memakai pesan segmen baru biasa
+            bool nextEpoch = overlay.Observe(3, 1);
+            Assert.That(state.NeedsNoticeUpdate(tracking: false, segmentChanged: true, epochChanged: nextEpoch), Is.False);
+            Assert.That(state.NeedsNoticeUpdate(tracking: true, segmentChanged: false, epochChanged: false), Is.True);
+            state.UpdateNotice(mapPhotos, testPhotos, overlay, baseSegment: 0);
+
+            Assert.That(state.ConsumeOnResume(), Is.EqualTo(
+                "New segment. Gray frames are earlier photos at approximate positions."));
+        }
+
+        [Test]
+        public void SegmentNoticeStatePreservesReopenedNoticeAndIgnoresPreReopenHiddenPhotos()
+        {
+            var overlay = new OverlaySegments();
+            overlay.Start(1, 0);
+            var preReopenPhotos = new[] { new FrameRecord { Segment = 0 }, new FrameRecord { Segment = 0 } };
+            var testPhotos = Array.Empty<FrameRecord>();
+            var state = new SegmentNoticeState();
+            state.Reset(reopened: true, existingPhotos: preReopenPhotos.Length);
+
+            // Tracking berkedip atau melompat sebelum Resume ditekan: pesan Draft reopened tetap terjaga
+            bool epochChanged = overlay.Observe(2, 1);
+            Assert.That(state.NeedsNoticeUpdate(tracking: true, segmentChanged: true, epochChanged: epochChanged), Is.False);
+            Assert.That(state.ConsumeOnResume(), Is.EqualTo(
+                "Draft reopened. Earlier frames are hidden because a new AR session uses a new coordinate frame."));
+
+            // Setelah Resume, sebelum foto baru diambil di sesi ini, foto pra-reopen tidak dilaporkan sebagai hidden
+            bool postResumeEpoch = overlay.Observe(3, 2);
+            Assert.That(state.NeedsNoticeUpdate(tracking: true, segmentChanged: true, epochChanged: postResumeEpoch), Is.True);
+            state.UpdateNotice(preReopenPhotos, testPhotos, overlay, baseSegment: 1);
+            Assert.That(state.ConsumeOnResume(), Is.Null);
+        }
+
+        [Test]
         public void TelemetryAndDurationFormatStably()
         {
             Assert.That(CaptureHudPolicy.TelemetryLine(false, 1, 0f), Is.EqualTo("1 photo · 0.0 m"));

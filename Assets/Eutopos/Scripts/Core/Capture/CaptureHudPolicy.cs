@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
 
@@ -151,6 +152,69 @@ namespace Eutopos.Core.Capture
             if (elapsed < TimeSpan.Zero) elapsed = TimeSpan.Zero;
             int totalHours = (int)elapsed.TotalHours;
             return $"{totalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}";
+        }
+    }
+
+    public sealed class SegmentNoticeState
+    {
+        bool noticeUpdatePending;
+        bool positionCorrectedPending;
+        bool reopenNoticePending;
+        string pendingNotice;
+
+        public void Reset(bool reopened, int existingPhotos)
+        {
+            noticeUpdatePending = false;
+            positionCorrectedPending = false;
+            pendingNotice = reopened ? CaptureHudPolicy.SegmentNotice(false, existingPhotos, true) : null;
+            reopenNoticePending = pendingNotice != null;
+        }
+
+        public bool NeedsNoticeUpdate(bool tracking, bool segmentChanged, bool epochChanged)
+        {
+            noticeUpdatePending |= segmentChanged || epochChanged;
+            positionCorrectedPending |= epochChanged;
+            if (!tracking || !noticeUpdatePending) return false;
+            noticeUpdatePending = false;
+            return !reopenNoticePending;
+        }
+
+        public void UpdateNotice(
+            IReadOnlyList<FrameRecord> mapPhotos,
+            IReadOnlyList<FrameRecord> testPhotos,
+            OverlaySegments overlay,
+            int baseSegment)
+        {
+            int hiddenPhotos = 0;
+            bool previousKept = false;
+            Count(mapPhotos, overlay, baseSegment, ref previousKept, ref hiddenPhotos);
+            Count(testPhotos, overlay, baseSegment, ref previousKept, ref hiddenPhotos);
+            pendingNotice = CaptureHudPolicy.SegmentNotice(previousKept, hiddenPhotos, false, positionCorrectedPending);
+        }
+
+        public string ConsumeOnResume()
+        {
+            string message = pendingNotice;
+            pendingNotice = null;
+            positionCorrectedPending = false;
+            reopenNoticePending = false;
+            return message;
+        }
+
+        static void Count(
+            IReadOnlyList<FrameRecord> photos,
+            OverlaySegments overlay,
+            int baseSegment,
+            ref bool previousKept,
+            ref int hiddenPhotos)
+        {
+            for (int i = 0; i < photos.Count; i++)
+            {
+                int segment = photos[i].Segment;
+                if (segment < baseSegment) continue;
+                if (!overlay.Shows(segment)) hiddenPhotos++;
+                else if (segment != overlay.Current) previousKept = true;
+            }
         }
     }
 }
