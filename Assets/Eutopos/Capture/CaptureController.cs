@@ -44,9 +44,18 @@ namespace Eutopos.Capture
         readonly OverlaySegments overlay = new OverlaySegments();
         readonly SegmentNoticeState segmentNotices = new SegmentNoticeState();
         CaptureSession session;
-        readonly List<float> frameSamples = new List<float>(600);
-        readonly HashSet<string> failedDiagnostics = new HashSet<string>();
+        readonly List<float> frameSamples = new List<float>(128);
+        readonly List<float> cpuMainSamples = new List<float>(128);
+        readonly List<float> cpuRenderSamples = new List<float>(128);
+        readonly List<float> gpuSamples = new List<float>(128);
+        readonly List<long> cameraTimestampsNs = new List<long>(128);
+        readonly FrameTiming[] frameTimings = new FrameTiming[1];
+        PerfLogWriter perfLog;
         double cameraOpenedAt, nextDiagnostic;
+        int lastThermal = -1;
+        float lastFrameMs;
+        long lastCameraTimestampNs;
+        bool hasLastCameraTimestamp;
         string workspace, configError, appToken;
         VpsConfig config;
         ScreenView screen;
@@ -75,6 +84,7 @@ namespace Eutopos.Capture
             appToken = PlayerPrefs.GetString(TokenKey, "");
             arCamera = cameraManager.GetComponent<Camera>();
             frameCapture.Init(cameraManager, arCamera);
+            cameraManager.frameReceived += OnCameraFrame;
             ui = new CaptureUi(canvas);
             deviceBridge = new CaptureDeviceBridge(CanUseVolumeShutterNow);
             frustums = Layer<FrustumLayer>("Bingkai foto");
@@ -96,6 +106,7 @@ namespace Eutopos.Capture
         {
             revision++;
             StopShot();
+            if (IsCamera && target != ScreenView.Record && target != ScreenView.Test) perfLog?.FlushAsync();
             screen = target;
             deviceBridge?.ClearPendingVolumePress();
             deviceBridge?.SetCameraOrientation(IsCamera);
@@ -307,8 +318,11 @@ namespace Eutopos.Capture
         {
             Switch(test ? ScreenView.Test : ScreenView.Record);
             cameraOpenedAt = Time.realtimeSinceStartupAsDouble;
-            nextDiagnostic = cameraOpenedAt + 5;
-            frameSamples.Clear();
+            nextDiagnostic = cameraOpenedAt + 1;
+            ResetPerfWindow();
+            lastThermal = ThermalStatus();
+            lastFrameMs = 0f;
+            EnsurePerfLog();
             tracking = false;
             autoPaused = false;
             trackingGate.ResetStability();
@@ -485,6 +499,8 @@ namespace Eutopos.Capture
                 {
                     SetNotice("Could not record tracking loss.");
                 }
+                WriteDiagnostic(CapturePerf.TrackingLossLine(now - cameraOpenedAt,
+                    ARSession.notTrackingReason.ToString(), TotalPhotos(), lastThermal, lastFrameMs));
             }
             trackingGate.Observe(now, tracking, eventDetected);
             if (!trackingGate.CanCapture) StopShot();
@@ -702,35 +718,97 @@ namespace Eutopos.Capture
             cameraUi.SetPointsActive(pointDisplay);
         }
 
-        void SamplePerformance(double now)
+        int TotalPhotos() => session == null ? 0 : session.Count(MapRole) + session.Count(TestRole);
+
+        void OnCameraFrame(ARCameraFrameEventArgs args)
         {
-            frameSamples.Add(Time.unscaledDeltaTime * 1000);
-            if (now < nextDiagnostic) return;
-            nextDiagnostic = now + 5;
-            var stats = CapturePerf.FrameStats(frameSamples);
-            frameSamples.Clear();
-            if (stats.HasValue)
-                WriteDiagnostic(CapturePerf.FrameLine(now - cameraOpenedAt, session.Count(MapRole) + session.Count(TestRole),
-                    CurrentSegment, tracking, session.TrackingLosses, stats.Value, Profiler.GetMonoUsedSizeLong(),
-                    Profiler.GetMonoHeapSizeLong(), GC.CollectionCount(0), ThermalStatus()));
+            if (!IsCamera || paused || !args.timestampNs.HasValue) return;
+            long ts = args.timestampNs.Value;
+            // Sertakan timestamp terakhir jendela sebelumnya agar jeda lintas batas 1 detik tetap tercatat.
+            if (cameraTimestampsNs.Count == 0 && hasLastCameraTimestamp)
+                cameraTimestampsNs.Add(lastCameraTimestampNs);
+            cameraTimestampsNs.Add(ts);
+            lastCameraTimestampNs = ts;
+            hasLastCameraTimestamp = true;
         }
 
-        void WriteDiagnostic(string line)
+        void ResetPerfWindow()
         {
-            if (failedDiagnostics.Contains(session.Dir)) return;
-            try
-            {
-                string dir = Path.Combine(Application.persistentDataPath, "capture-diagnostics");
-                Directory.CreateDirectory(dir);
-                File.AppendAllText(Path.Combine(dir, Path.GetFileName(session.Dir) + ".jsonl"), line + "\n");
-            }
-            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException ||
-                e is ArgumentException || e is System.Security.SecurityException || e is NotSupportedException)
-            {
-                failedDiagnostics.Add(session.Dir);
-                Debug.LogWarning("Capture diagnostics could not be written.");
-            }
+            frameSamples.Clear();
+            cpuMainSamples.Clear();
+            cpuRenderSamples.Clear();
+            gpuSamples.Clear();
+            cameraTimestampsNs.Clear();
+            hasLastCameraTimestamp = false;
         }
+
+        void SamplePerformance(double now)
+        {
+            float frameMs = Time.unscaledDeltaTime * 1000f;
+            lastFrameMs = frameMs;
+            frameSamples.Add(frameMs);
+
+            FrameTimingManager.CaptureFrameTimings();
+            if (FrameTimingManager.GetLatestTimings(1, frameTimings) > 0)
+            {
+                var timing = frameTimings[0];
+                if (timing.cpuMainThreadFrameTime > 0 && double.IsFinite(timing.cpuMainThreadFrameTime))
+                    cpuMainSamples.Add((float)timing.cpuMainThreadFrameTime);
+                if (timing.cpuRenderThreadFrameTime > 0 && double.IsFinite(timing.cpuRenderThreadFrameTime))
+                    cpuRenderSamples.Add((float)timing.cpuRenderThreadFrameTime);
+                if (timing.gpuFrameTime > 0 && double.IsFinite(timing.gpuFrameTime))
+                    gpuSamples.Add((float)timing.gpuFrameTime);
+            }
+
+            if (frameMs > 100f)
+            {
+                WriteDiagnostic(CapturePerf.StallLine(now - cameraOpenedAt, frameMs, TotalPhotos(),
+                    frameCapture.IsEncoding, points != null ? points.PointCount : 0,
+                    frustums != null ? frustums.FrustumCount : 0, tracking, lastThermal));
+            }
+
+            if (now < nextDiagnostic) return;
+            nextDiagnostic = now + 1;
+
+            var gaps = CapturePerf.CameraGaps(cameraTimestampsNs, 50.0);
+            var window = new FrameWindow
+            {
+                FrameMs = CapturePerf.FrameStats(frameSamples),
+                CpuMainMs = CapturePerf.FrameStats(cpuMainSamples),
+                CpuRenderMs = CapturePerf.FrameStats(cpuRenderSamples),
+                GpuMs = CapturePerf.FrameStats(gpuSamples),
+                CameraGapCount50Ms = gaps.Count,
+                CameraGapMaxMs = gaps.MaxMs,
+            };
+            frameSamples.Clear();
+            cpuMainSamples.Clear();
+            cpuRenderSamples.Clear();
+            gpuSamples.Clear();
+            cameraTimestampsNs.Clear();
+
+            lastThermal = ThermalStatus();
+            float headroom = ThermalHeadroom();
+            if (window.FrameMs.HasValue)
+            {
+                WriteDiagnostic(CapturePerf.WindowLine(now - cameraOpenedAt, TotalPhotos(),
+                    CurrentSegment, tracking, session.TrackingLosses, window, lastThermal, headroom,
+                    Profiler.GetMonoUsedSizeLong(), Profiler.GetMonoHeapSizeLong(), GC.CollectionCount(0)));
+            }
+            perfLog?.FlushAsync();
+        }
+
+        PerfLogWriter EnsurePerfLog()
+        {
+            if (session == null) return null;
+            string path = Path.Combine(Application.persistentDataPath, "capture-diagnostics",
+                Path.GetFileName(session.Dir) + ".jsonl");
+            if (perfLog != null && perfLog.FilePath == path) return perfLog;
+            perfLog?.FlushAsync();
+            perfLog = new PerfLogWriter(path, message => Debug.LogWarning(message));
+            return perfLog;
+        }
+
+        void WriteDiagnostic(string line) => EnsurePerfLog()?.Enqueue(line);
 
         static int ThermalStatus()
         {
@@ -750,6 +828,29 @@ namespace Eutopos.Capture
             }
 #else
             return -1;
+#endif
+        }
+
+        static float ThermalHeadroom()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            try
+            {
+                using var version = new AndroidJavaClass("android.os.Build$VERSION");
+                if (version.GetStatic<int>("SDK_INT") < 30) return -1f;
+                using var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+                using var activity = player.GetStatic<AndroidJavaObject>("currentActivity");
+                using var power = activity?.Call<AndroidJavaObject>("getSystemService", "power");
+                if (power == null) return -1f;
+                float headroom = power.Call<float>("getThermalHeadroom", 10);
+                return float.IsFinite(headroom) ? headroom : -1f;
+            }
+            catch (AndroidJavaException)
+            {
+                return -1f;
+            }
+#else
+            return -1f;
 #endif
         }
 
@@ -943,7 +1044,11 @@ namespace Eutopos.Capture
             paused = isPaused;
             if (!isPaused)
             {
-                if (IsCamera) nextDiagnostic = Time.realtimeSinceStartupAsDouble + 5;
+                if (IsCamera)
+                {
+                    nextDiagnostic = Time.realtimeSinceStartupAsDouble + 1;
+                    ResetPerfWindow();
+                }
                 return;
             }
             StopShot();
@@ -951,7 +1056,8 @@ namespace Eutopos.Capture
             {
                 revision++;
                 continuity.Suspend();
-                frameSamples.Clear();
+                ResetPerfWindow();
+                perfLog?.FlushBlocking();
                 tracking = false;
                 trackingGate.Interrupt();
                 frustums.gameObject.SetActive(false);
@@ -968,8 +1074,10 @@ namespace Eutopos.Capture
 
         void OnDestroy()
         {
+            if (cameraManager != null) cameraManager.frameReceived -= OnCameraFrame;
             StopShot();
             PauseTransfer();
+            perfLog?.FlushBlocking();
             deviceBridge?.Dispose();
             ui?.Dispose();
         }

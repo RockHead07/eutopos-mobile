@@ -19,6 +19,8 @@ namespace Eutopos.Capture
         bool dirty;
         float nextUpdate;
 
+        public int PointCount => points.Count;
+
         public void Initialize(ARPointCloudManager manager, Material material)
         {
             this.manager = manager;

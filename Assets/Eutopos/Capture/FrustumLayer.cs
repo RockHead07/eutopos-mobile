@@ -20,6 +20,8 @@ namespace Eutopos.Capture
         readonly List<int> indices = new List<int>();
         Mesh mesh;
 
+        public int FrustumCount => vertices.Count / 5;
+
         public void Initialize(Material material)
         {
             mesh = new Mesh { name = "Bingkai foto capture" };
