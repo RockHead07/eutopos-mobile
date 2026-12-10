@@ -20,6 +20,7 @@ namespace Eutopos.Capture
         float nextUpdate;
 
         public int PointCount => points.Count;
+        public bool EnabledByConfig = true;
 
         public void Initialize(ARPointCloudManager manager, Material material)
         {
@@ -38,8 +39,9 @@ namespace Eutopos.Capture
         public void SetVisible(bool visible)
         {
             if (draw == null) return;
-            draw.enabled = visible;
-            manager.enabled = visible;
+            bool active = visible && EnabledByConfig;
+            draw.enabled = active;
+            manager.enabled = active;
         }
 
         public void Clear()

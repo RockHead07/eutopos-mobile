@@ -51,6 +51,7 @@ namespace Eutopos.Capture
         readonly List<long> cameraTimestampsNs = new List<long>(128);
         readonly FrameTiming[] frameTimings = new FrameTiming[1];
         PerfLogWriter perfLog;
+        BenchConfig bench = BenchConfig.Default;
         double cameraOpenedAt, nextDiagnostic;
         int lastThermal = -1;
         float lastFrameMs;
@@ -80,16 +81,22 @@ namespace Eutopos.Capture
         void Start()
         {
             workspace = Path.Combine(Application.persistentDataPath, "capture");
+            bench = BenchConfig.Load(Path.Combine(Application.persistentDataPath, "bench.json"),
+                message => Debug.LogWarning(message));
             config = VpsConfig.Load(out configError);
             appToken = PlayerPrefs.GetString(TokenKey, "");
             arCamera = cameraManager.GetComponent<Camera>();
+            frameCapture.EncodeOnMain = bench.EncodeOnMain;
+            if (bench.CameraMaxLongSide > 0) frameCapture.MaxLongSide = bench.CameraMaxLongSide;
             frameCapture.Init(cameraManager, arCamera);
             cameraManager.frameReceived += OnCameraFrame;
-            ui = new CaptureUi(canvas);
+            ui = new CaptureUi(canvas, hudLite: bench.HudLite);
             deviceBridge = new CaptureDeviceBridge(CanUseVolumeShutterNow);
             frustums = Layer<FrustumLayer>("Bingkai foto");
             frustums.Initialize(geometryMaterial);
+            if (!bench.FrustumOverlay) frustums.gameObject.SetActive(false);
             points = Layer<PointLayer>("Titik ARCore");
+            points.EnabledByConfig = bench.PointsOverlay;
             points.Initialize(pointCloudManager, geometryMaterial);
             if (string.IsNullOrWhiteSpace(appToken)) ShowSettings(ShowHome);
             else ShowHome();
@@ -111,7 +118,7 @@ namespace Eutopos.Capture
             deviceBridge?.ClearPendingVolumePress();
             deviceBridge?.SetCameraOrientation(IsCamera);
             frustums.gameObject.SetActive(false);
-            points.SetVisible(IsCamera && pointDisplay);
+            points.SetVisible(IsCamera && pointDisplay && bench.PointsOverlay);
         }
 
         bool CanUseVolumeShutterNow() =>
@@ -336,6 +343,7 @@ namespace Eutopos.Capture
                 onSelectAuto: () => SetAutoMode(true),
                 onTogglePoints: () =>
                 {
+                    if (!bench.PointsOverlay) return;
                     pointDisplay = !pointDisplay;
                     points.SetVisible(pointDisplay);
                     UpdateHud();
@@ -514,7 +522,7 @@ namespace Eutopos.Capture
                 RebuildFrustums();
                 UpdateHud();
             }
-            if (trackingChanged) frustums.gameObject.SetActive(tracking);
+            if (trackingChanged) frustums.gameObject.SetActive(tracking && bench.FrustumOverlay);
         }
 
         void RequestShot(bool manual)
@@ -658,7 +666,15 @@ namespace Eutopos.Capture
             }
         }
 
-        void RebuildFrustums() => frustums.Rebuild(session.Records(MapRole), session.Records(TestRole), overlay);
+        void RebuildFrustums()
+        {
+            if (!bench.FrustumOverlay)
+            {
+                frustums.gameObject.SetActive(false);
+                return;
+            }
+            frustums.Rebuild(session.Records(MapRole), session.Records(TestRole), overlay);
+        }
 
         void SetNotice(string message, double seconds = 2, bool warning = true)
         {
@@ -805,6 +821,7 @@ namespace Eutopos.Capture
             if (perfLog != null && perfLog.FilePath == path) return perfLog;
             perfLog?.FlushAsync();
             perfLog = new PerfLogWriter(path, message => Debug.LogWarning(message));
+            perfLog.Enqueue(bench.DiagnosticLine());
             return perfLog;
         }
 

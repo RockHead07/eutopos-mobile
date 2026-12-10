@@ -30,6 +30,7 @@ namespace Eutopos.App
         public ARCameraManager CameraManager;
         public Camera ArCamera;
         public int MaxLongSide = 1920;
+        public bool EncodeOnMain;
 
         Action<CapturedFrame, string> pending;
         Func<CapturedFrame, bool> checkPose;
@@ -106,13 +107,25 @@ namespace Eutopos.App
                     }
                     else if (check(frame))
                     {
-                        var source = conversionBuffer;
-                        var upright = rotationBuffer;
-                        encoding = Task.Run(() => EncodeUprightJpeg(source, w, h, upright));
-                        frame.MainMs = CapturePerf.ElapsedMs(start);
-                        encodingFrame = frame;
-                        encoded = done;
-                        return;
+                        if (EncodeOnMain)
+                        {
+                            var result = EncodeUprightJpeg(conversionBuffer, w, h, rotationBuffer);
+                            frame.Jpeg = result.Jpeg;
+                            frame.RotateMs = result.RotateMs;
+                            frame.EncodeMs = result.EncodeMs;
+                            error = result.Error;
+                            if (error != null) frame = null;
+                        }
+                        else
+                        {
+                            var source = conversionBuffer;
+                            var upright = rotationBuffer;
+                            encoding = Task.Run(() => EncodeUprightJpeg(source, w, h, upright));
+                            frame.MainMs = CapturePerf.ElapsedMs(start);
+                            encodingFrame = frame;
+                            encoded = done;
+                            return;
+                        }
                     }
                     else frame = null;
                 }

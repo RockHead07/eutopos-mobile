@@ -1,0 +1,161 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Security;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+namespace Eutopos.Core.Capture
+{
+    // Konfigurasi saklar uji ketahanan yang dibaca opsional dari bench.json.
+    public sealed class BenchConfig
+    {
+        public bool HudLite { get; private set; }
+        public bool PointsOverlay { get; private set; } = true;
+        public bool FrustumOverlay { get; private set; } = true;
+        public bool EncodeOnMain { get; private set; }
+        public int CameraMaxLongSide { get; private set; }
+        public bool LoadedFromFile { get; private set; }
+
+        public static BenchConfig Default => new BenchConfig();
+
+        public static BenchConfig Load(string path, Action<string> onWarning = null)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return Default;
+            try
+            {
+                string json = File.ReadAllText(path);
+                var cfg = Parse(json, onWarning);
+                cfg.LoadedFromFile = true;
+                return cfg;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException ||
+                e is ArgumentException || e is SecurityException || e is NotSupportedException)
+            {
+                onWarning?.Invoke("Could not read bench.json; falling back to defaults: " + e.Message);
+                return Default;
+            }
+        }
+
+        public static BenchConfig Parse(string json, Action<string> onWarning = null)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                onWarning?.Invoke("bench.json is empty; falling back to defaults.");
+                return Default;
+            }
+
+            JObject obj;
+            try
+            {
+                obj = JToken.Parse(json) as JObject;
+            }
+            catch (JsonException e)
+            {
+                onWarning?.Invoke("bench.json is malformed; falling back to defaults: " + e.Message);
+                return Default;
+            }
+            if (obj == null)
+            {
+                onWarning?.Invoke("bench.json must be a JSON object; falling back to defaults.");
+                return Default;
+            }
+
+            var cfg = new BenchConfig();
+            List<string> unknownKeys = null;
+            foreach (var prop in obj.Properties())
+            {
+                switch (prop.Name)
+                {
+                    case "hud_lite":
+                        if (!TryReadBool(prop.Value, out bool hudLite))
+                        {
+                            onWarning?.Invoke("bench.json has invalid hud_lite; falling back to defaults.");
+                            return Default;
+                        }
+                        cfg.HudLite = hudLite;
+                        break;
+                    case "points_overlay":
+                        if (!TryReadBool(prop.Value, out bool pointsOverlay))
+                        {
+                            onWarning?.Invoke("bench.json has invalid points_overlay; falling back to defaults.");
+                            return Default;
+                        }
+                        cfg.PointsOverlay = pointsOverlay;
+                        break;
+                    case "frustum_overlay":
+                        if (!TryReadBool(prop.Value, out bool frustumOverlay))
+                        {
+                            onWarning?.Invoke("bench.json has invalid frustum_overlay; falling back to defaults.");
+                            return Default;
+                        }
+                        cfg.FrustumOverlay = frustumOverlay;
+                        break;
+                    case "encode_on_main":
+                        if (!TryReadBool(prop.Value, out bool encodeOnMain))
+                        {
+                            onWarning?.Invoke("bench.json has invalid encode_on_main; falling back to defaults.");
+                            return Default;
+                        }
+                        cfg.EncodeOnMain = encodeOnMain;
+                        break;
+                    case "camera_max_long_side":
+                        if (!TryReadNonNegativeInt(prop.Value, out int maxLongSide))
+                        {
+                            onWarning?.Invoke("bench.json has invalid camera_max_long_side; falling back to defaults.");
+                            return Default;
+                        }
+                        cfg.CameraMaxLongSide = maxLongSide;
+                        break;
+                    default:
+                        unknownKeys ??= new List<string>();
+                        unknownKeys.Add(prop.Name);
+                        break;
+                }
+            }
+
+            if (unknownKeys != null)
+            {
+                onWarning?.Invoke("bench.json ignored unknown key(s): " + string.Join(", ", unknownKeys));
+            }
+            return cfg;
+        }
+
+        public string DiagnosticLine() =>
+            new JObject
+            {
+                ["event"] = "bench",
+                ["hud_lite"] = HudLite,
+                ["points_overlay"] = PointsOverlay,
+                ["frustum_overlay"] = FrustumOverlay,
+                ["encode_on_main"] = EncodeOnMain,
+                ["camera_max_long_side"] = CameraMaxLongSide,
+            }.ToString(Formatting.None);
+
+        static bool TryReadBool(JToken token, out bool value)
+        {
+            if (token != null && token.Type == JTokenType.Boolean)
+            {
+                value = token.Value<bool>();
+                return true;
+            }
+            value = false;
+            return false;
+        }
+
+        static bool TryReadNonNegativeInt(JToken token, out int value)
+        {
+            if (token != null && token.Type == JTokenType.Integer)
+            {
+                long raw = token.Value<long>();
+                if (raw >= 0 && raw <= int.MaxValue)
+                {
+                    value = (int)raw;
+                    return true;
+                }
+            }
+            value = 0;
+            return false;
+        }
+    }
+}

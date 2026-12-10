@@ -47,6 +47,7 @@ namespace Eutopos.Capture
 
         readonly Font font;
         readonly CaptureSprites sprites;
+        readonly bool hudLite;
         readonly RectTransform root;
         readonly RectTransform backgroundLayer; // Layer 1-2: edge-to-edge flash + scrims
         readonly RectTransform safe;            // Layer 3-4: Safe Area HUD / Pages
@@ -63,10 +64,11 @@ namespace Eutopos.Capture
 
         public bool IsModalOpen => activeModal != null;
 
-        public CaptureUi(Canvas canvas)
+        public CaptureUi(Canvas canvas, bool hudLite = false)
         {
+            this.hudLite = hudLite;
             font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-            sprites = new CaptureSprites();
+            sprites = hudLite ? null : new CaptureSprites();
 
             root = Node(canvas.transform, "Capture UI Root");
             Stretch(root);
@@ -133,8 +135,10 @@ namespace Eutopos.Capture
         {
             var rect = Node(parent, label);
             AddHeight(rect, height);
-            var image = Sliced(rect, sprites.CardBg, primary ? Accent : Panel, raycast: true);
-            if (!primary) AddBorderOverlay(rect, sprites.CardBorder, BorderLine);
+            var image = hudLite
+                ? Fill(rect, primary ? Accent : Panel, raycast: true)
+                : Sliced(rect, sprites.CardBg, primary ? Accent : Panel, raycast: true);
+            if (!primary && !hudLite) AddBorderOverlay(rect, sprites.CardBorder, BorderLine);
             var button = rect.gameObject.AddComponent<Button>();
             button.targetGraphic = image;
             button.interactable = interactable;
@@ -155,8 +159,10 @@ namespace Eutopos.Capture
         {
             var rect = Node(parent, "Input");
             AddHeight(rect, 82);
-            var image = Sliced(rect, sprites.CardBg, SurfaceNeutral, raycast: true);
-            AddBorderOverlay(rect, sprites.CardBorder, BorderLine);
+            var image = hudLite
+                ? Fill(rect, SurfaceNeutral, raycast: true)
+                : Sliced(rect, sprites.CardBg, SurfaceNeutral, raycast: true);
+            if (!hudLite) AddBorderOverlay(rect, sprites.CardBorder, BorderLine);
             var input = rect.gameObject.AddComponent<InputField>();
             input.targetGraphic = image;
             input.contentType = password ? InputField.ContentType.Password : InputField.ContentType.Standard;
@@ -189,12 +195,19 @@ namespace Eutopos.Capture
             card.anchorMax = new Vector2(0.94f, 0.5f);
             card.pivot = new Vector2(0.5f, 0.5f);
             card.sizeDelta = Vector2.zero;
-            Sliced(card, sprites.GlassCardBg, GlassModal, raycast: true);
-            AddBorderOverlay(card, sprites.GlassCardRim, warningAccent ? GlassRimWarn : GlassRim);
+            if (hudLite)
+            {
+                Fill(card, Panel, raycast: true);
+            }
+            else
+            {
+                Sliced(card, sprites.GlassCardBg, GlassModal, raycast: true);
+                AddBorderOverlay(card, sprites.GlassCardRim, warningAccent ? GlassRimWarn : GlassRim);
+            }
             card.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
             var cardGroup = card.gameObject.AddComponent<CanvasGroup>();
-            cardGroup.alpha = 0f;
-            card.localScale = new Vector3(0.92f, 0.92f, 1f);
+            cardGroup.alpha = hudLite ? 1f : 0f;
+            card.localScale = hudLite ? Vector3.one : new Vector3(0.92f, 0.92f, 1f);
 
             var titleText = Caption(card, title, 34, warningAccent ? StatusWarn : Ink, true);
             titleText.alignment = TextAnchor.MiddleLeft;
@@ -217,6 +230,12 @@ namespace Eutopos.Capture
                     onConfirm?.Invoke();
                 }, accentGlass: true);
             confirmBtn.GetComponent<LayoutElement>().flexibleWidth = 1;
+
+            if (hudLite)
+            {
+                dimImage.color = ModalDim;
+                return;
+            }
 
             // LitMotion modal glass entrance
             modalDimMotion = LMotion.Create(new Color(0f, 0f, 0f, 0f), ModalDim, 0.16f)
@@ -306,6 +325,7 @@ namespace Eutopos.Capture
             // Layer 1 & Sprites
             internal Image FlashFrame;
             internal CaptureSprites Sprites;
+            internal bool HudLite;
 
             // Cached states so repeated UpdateHud() ticks remain idempotent and never restart active LitMotion tweens
             bool modeInitialized;
@@ -383,8 +403,9 @@ namespace Eutopos.Capture
                 StorageBadgeRoot.SetActive(visible);
                 if (!visible) return;
                 Color tone = level == StorageAlertLevel.Critical ? StatusBad : StatusWarn;
-                StorageBadgeBorder.color = level == StorageAlertLevel.Critical ? GlassRimBad : GlassRimWarn;
-                StorageBadgeIcon.color = tone;
+                if (StorageBadgeBorder != null)
+                    StorageBadgeBorder.color = level == StorageAlertLevel.Critical ? GlassRimBad : GlassRimWarn;
+                if (StorageBadgeIcon != null) StorageBadgeIcon.color = tone;
                 StorageBadgeText.color = tone;
                 StorageBadgeText.text = message;
             }
@@ -407,12 +428,18 @@ namespace Eutopos.Capture
 
                 ToastText.text = message;
                 ToastText.color = warning ? StatusWarn : Ink;
-                ToastBorder.color = warning ? GlassRimWarn : GlassRim;
+                if (ToastBorder != null) ToastBorder.color = warning ? GlassRimWarn : GlassRim;
 
                 if (!lastToastVisible)
                 {
                     lastToastVisible = true;
                     ToastRoot.SetActive(true);
+                    if (HudLite)
+                    {
+                        ToastGroup.alpha = 1f;
+                        ToastCard.localScale = Vector3.one;
+                        return;
+                    }
                     toastAlphaMotion.TryCancel();
                     toastScaleMotion.TryCancel();
                     ToastGroup.alpha = 0f;
@@ -466,6 +493,12 @@ namespace Eutopos.Capture
                 {
                     lastResumeVisible = true;
                     ResumeBannerRoot.SetActive(true);
+                    if (HudLite)
+                    {
+                        ResumeBannerGroup.alpha = 1f;
+                        ResumeBannerCard.localScale = Vector3.one;
+                        return;
+                    }
                     resumeAlphaMotion.TryCancel();
                     resumeScaleMotion.TryCancel();
                     ResumeBannerGroup.alpha = 0f;
@@ -517,17 +550,33 @@ namespace Eutopos.Capture
                 if (lastModeLocked != locked)
                 {
                     lastModeLocked = locked;
-                    modeAlphaMotion.TryCancel();
-                    modeAlphaMotion = LMotion.Create(ModeSwitcherGroup.alpha, targetAlpha, 0.18f)
-                        .WithEase(Ease.OutQuad)
-                        .WithScheduler(MotionScheduler.UpdateIgnoreTimeScale)
-                        .WithCancelOnError()
-                        .Bind(a => { if (ModeSwitcherGroup != null) ModeSwitcherGroup.alpha = a; })
-                        .AddTo(ModeSwitcherRoot);
+                    if (HudLite)
+                    {
+                        ModeSwitcherGroup.alpha = targetAlpha;
+                    }
+                    else
+                    {
+                        modeAlphaMotion.TryCancel();
+                        modeAlphaMotion = LMotion.Create(ModeSwitcherGroup.alpha, targetAlpha, 0.18f)
+                            .WithEase(Ease.OutQuad)
+                            .WithScheduler(MotionScheduler.UpdateIgnoreTimeScale)
+                            .WithCancelOnError()
+                            .Bind(a => { if (ModeSwitcherGroup != null) ModeSwitcherGroup.alpha = a; })
+                            .AddTo(ModeSwitcherRoot);
+                    }
                 }
 
                 if (lastAutoMode == autoMode) return;
                 lastAutoMode = autoMode;
+
+                if (HudLite)
+                {
+                    ModeThumb.anchoredPosition = new Vector2(targetX, 0f);
+                    ModeThumb.localScale = Vector3.one;
+                    ManualTabText.color = targetManualCol;
+                    AutoTabText.color = targetAutoCol;
+                    return;
+                }
 
                 // Buttery iOS-style LitMotion capsule slide + subtle liquid settle + label color cross-fade
                 thumbSlideMotion.TryCancel();
@@ -605,7 +654,7 @@ namespace Eutopos.Capture
                         targetTrack = ShutterTrack;
                         targetDisk = AccentGlass;
                         showIcon = true;
-                        iconSprite = Sprites.IconPause;
+                        iconSprite = Sprites?.IconPause;
                         iconColor = OnAccent;
                         ShutterProgressRing.color = AccentBright;
                         break;
@@ -613,26 +662,26 @@ namespace Eutopos.Capture
                         targetTrack = Accent;
                         targetDisk = GlassElevated;
                         showIcon = true;
-                        iconSprite = Sprites.IconPlay;
+                        iconSprite = Sprites?.IconPlay;
                         iconColor = AccentBright;
                         break;
                     default: // Locked
                         targetTrack = ShutterTrack;
                         targetDisk = GlassElevated;
                         showIcon = true;
-                        iconSprite = Sprites.IconLock;
+                        iconSprite = Sprites?.IconLock;
                         iconColor = Ink;
                         break;
                 }
 
-                ShutterStateIcon.gameObject.SetActive(showIcon);
-                if (showIcon)
+                ShutterStateIcon.gameObject.SetActive(showIcon && iconSprite != null);
+                if (showIcon && iconSprite != null)
                 {
                     ShutterStateIcon.sprite = iconSprite;
                     ShutterStateIcon.color = iconColor;
                 }
 
-                if (!animate)
+                if (!animate || HudLite)
                 {
                     ShutterTrackRing.color = targetTrack;
                     ShutterInnerDisk.color = targetDisk;
@@ -685,7 +734,7 @@ namespace Eutopos.Capture
                 progressRingMotion.TryCancel();
 
                 // Snap immediately on fresh reset after a photo, glide smoothly while moving/turning
-                if (clamped < current - 0.35f)
+                if (HudLite || clamped < current - 0.35f)
                 {
                     ShutterProgressRing.fillAmount = clamped;
                     return;
@@ -711,13 +760,21 @@ namespace Eutopos.Capture
                     pointsInitialized = true;
                     lastPointsActive = active;
                     PointsBg.color = bg;
-                    PointsIcon.color = icon;
+                    if (PointsIcon != null) PointsIcon.color = icon;
                     PointsLabel.color = label;
                     return;
                 }
 
                 if (lastPointsActive == active) return;
                 lastPointsActive = active;
+
+                if (HudLite)
+                {
+                    PointsBg.color = bg;
+                    if (PointsIcon != null) PointsIcon.color = icon;
+                    PointsLabel.color = label;
+                    return;
+                }
 
                 pointsBgMotion.TryCancel();
                 pointsIconMotion.TryCancel();
@@ -761,6 +818,7 @@ namespace Eutopos.Capture
 
             public void TriggerCaptureFeedback()
             {
+                if (HudLite) return;
                 if (FlashFrame != null)
                 {
                     flashMotion.TryCancel();
@@ -799,6 +857,12 @@ namespace Eutopos.Capture
                 if (lastShutterPressed == activePress || ShutterVisual == null) return;
                 lastShutterPressed = activePress;
 
+                if (HudLite)
+                {
+                    ShutterVisual.localScale = Vector3.one;
+                    return;
+                }
+
                 shutterPressMotion.TryCancel();
                 float current = ShutterVisual.localScale.x;
                 float target = activePress ? 0.90f : 1f;
@@ -819,29 +883,32 @@ namespace Eutopos.Capture
         {
             Reset();
 
-            var controls = new CameraControls { Sprites = sprites };
+            var controls = new CameraControls { Sprites = sprites, HudLite = hudLite };
             activeCamera = controls;
 
-            // Layer 1: Thin screen-edge capture flash (~140 ms LitMotion fade), raycastTarget = false
-            var flashGo = Node(backgroundLayer, "Layer 1 Flash Frame");
-            Stretch(flashGo);
-            controls.FlashFrame = Sliced(flashGo, sprites.FlashBorder, FlashTint, raycast: false);
-            controls.FlashFrame.gameObject.SetActive(false);
+            if (!hudLite)
+            {
+                // Layer 1: Thin screen-edge capture flash (~140 ms LitMotion fade), raycastTarget = false
+                var flashGo = Node(backgroundLayer, "Layer 1 Flash Frame");
+                Stretch(flashGo);
+                controls.FlashFrame = Sliced(flashGo, sprites.FlashBorder, FlashTint, raycast: false);
+                controls.FlashFrame.gameObject.SetActive(false);
 
-            // Layer 2: Edge-to-edge top & bottom gradient scrims, raycastTarget = false
-            var topScrim = Node(backgroundLayer, "Layer 2 Top Scrim");
-            topScrim.anchorMin = new Vector2(0, 1);
-            topScrim.anchorMax = new Vector2(1, 1);
-            topScrim.pivot = new Vector2(0.5f, 1);
-            topScrim.sizeDelta = new Vector2(0, 220);
-            FullImage(topScrim, sprites.TopScrim, Color.white, raycast: false);
+                // Layer 2: Edge-to-edge top & bottom gradient scrims, raycastTarget = false
+                var topScrim = Node(backgroundLayer, "Layer 2 Top Scrim");
+                topScrim.anchorMin = new Vector2(0, 1);
+                topScrim.anchorMax = new Vector2(1, 1);
+                topScrim.pivot = new Vector2(0.5f, 1);
+                topScrim.sizeDelta = new Vector2(0, 220);
+                FullImage(topScrim, sprites.TopScrim, Color.white, raycast: false);
 
-            var bottomScrim = Node(backgroundLayer, "Layer 2 Bottom Scrim");
-            bottomScrim.anchorMin = new Vector2(0, 0);
-            bottomScrim.anchorMax = new Vector2(1, 0);
-            bottomScrim.pivot = new Vector2(0.5f, 0);
-            bottomScrim.sizeDelta = new Vector2(0, 380);
-            FullImage(bottomScrim, sprites.BottomScrim, Color.white, raycast: false);
+                var bottomScrim = Node(backgroundLayer, "Layer 2 Bottom Scrim");
+                bottomScrim.anchorMin = new Vector2(0, 0);
+                bottomScrim.anchorMax = new Vector2(1, 0);
+                bottomScrim.pivot = new Vector2(0.5f, 0);
+                bottomScrim.sizeDelta = new Vector2(0, 380);
+                FullImage(bottomScrim, sprites.BottomScrim, Color.white, raycast: false);
+            }
 
             // Layer 3: Safe Area Top HUD (Glass Exit 44dp | Glass Telemetry Pill + Rive Slot | Glass Done/Upload + Storage)
             var topZone = Column(screen, "Layer 3 Top Zone", 12, new RectOffset(20, 20, 14, 0));
@@ -860,7 +927,7 @@ namespace Eutopos.Capture
             topBarLe.minHeight = 92;
 
             // Left: iOS Glass circular exit button (44 dp = 88 px at 720p)
-            CreateGlassCircleButton(topBar, "Exit", sprites.IconClose, 88, 34, GlassSurface, Ink, GlassRim, onExit);
+            CreateGlassCircleButton(topBar, "Exit", sprites?.IconClose, 88, 34, GlassSurface, Ink, GlassRim, onExit);
 
             // Center: Floating iOS Glass Telemetry Pill (uniform PPU scale -> exact 1:1 semicircular ends at 88 px)
             var telemetryPill = Column(topBar, "Telemetry Pill", 4, new RectOffset(18, 18, 10, 10));
@@ -869,8 +936,15 @@ namespace Eutopos.Capture
             pillLe.minWidth = 220;
             pillLe.minHeight = 88;
             telemetryPill.GetComponent<VerticalLayoutGroup>().childAlignment = TextAnchor.MiddleCenter;
-            SlicedPill(telemetryPill, sprites.GlassPillBg, GlassSurface, 88f, raycast: false);
-            AddPillRimOverlay(telemetryPill, sprites.GlassPillRim, GlassRim, 88f);
+            if (hudLite)
+            {
+                Fill(telemetryPill, Panel, raycast: false);
+            }
+            else
+            {
+                SlicedPill(telemetryPill, sprites.GlassPillBg, GlassSurface, 88f, raycast: false);
+                AddPillRimOverlay(telemetryPill, sprites.GlassPillRim, GlassRim, 88f);
+            }
 
             var line1 = Row(telemetryPill, 10);
             line1.GetComponent<HorizontalLayoutGroup>().childAlignment = TextAnchor.MiddleCenter;
@@ -886,17 +960,19 @@ namespace Eutopos.Capture
             var dotGo = Node(slot, "TrackingDot");
             dotGo.anchorMin = dotGo.anchorMax = new Vector2(0.5f, 0.5f);
             dotGo.sizeDelta = new Vector2(16, 16);
-            controls.TrackingDot = FullImage(dotGo, sprites.CircleFill, StatusWarn, raycast: false);
+            controls.TrackingDot = hudLite
+                ? Fill(dotGo, StatusWarn, raycast: false)
+                : FullImage(dotGo, sprites.CircleFill, StatusWarn, raycast: false);
 
             controls.TelemetryText = Caption(line1, "", 23, Ink, true);
             controls.TelemetryText.alignment = TextAnchor.MiddleCenter;
             controls.TelemetryText.horizontalOverflow = HorizontalWrapMode.Overflow;
-            AddLegibilityShadow(controls.TelemetryText);
+            if (!hudLite) AddLegibilityShadow(controls.TelemetryText);
 
             controls.DurationText = Caption(telemetryPill, "00:00:00", 20, InkSecondary, false);
             controls.DurationText.alignment = TextAnchor.MiddleCenter;
             controls.DurationText.horizontalOverflow = HorizontalWrapMode.Overflow;
-            AddLegibilityShadow(controls.DurationText);
+            if (!hudLite) AddLegibilityShadow(controls.DurationText);
 
             // Right: Done / Upload Glass Accent Pill (42 dp = 84 px height)
             controls.FinishButton = CreateGlassPillButton(topBar, test ? "Upload" : "Done", AccentGlass, OnAccent,
@@ -910,13 +986,20 @@ namespace Eutopos.Capture
             var spHlg = storagePill.GetComponent<HorizontalLayoutGroup>();
             spHlg.padding = new RectOffset(20, 20, 10, 10);
             spHlg.childAlignment = TextAnchor.MiddleCenter;
-            SlicedPill(storagePill, sprites.GlassPillBg, GlassElevated, 50f, raycast: false);
-            controls.StorageBadgeBorder = AddPillRimOverlay(storagePill, sprites.GlassPillRim, GlassRimWarn, 50f);
-            var sIcon = Node(storagePill, "Storage Icon");
-            var sIconLe = sIcon.gameObject.AddComponent<LayoutElement>();
-            sIconLe.minWidth = sIconLe.preferredWidth = 24;
-            sIconLe.minHeight = sIconLe.preferredHeight = 24;
-            controls.StorageBadgeIcon = FullImage(sIcon, sprites.IconAlert, StatusWarn, raycast: false);
+            if (hudLite)
+            {
+                Fill(storagePill, Panel, raycast: false);
+            }
+            else
+            {
+                SlicedPill(storagePill, sprites.GlassPillBg, GlassElevated, 50f, raycast: false);
+                controls.StorageBadgeBorder = AddPillRimOverlay(storagePill, sprites.GlassPillRim, GlassRimWarn, 50f);
+                var sIcon = Node(storagePill, "Storage Icon");
+                var sIconLe = sIcon.gameObject.AddComponent<LayoutElement>();
+                sIconLe.minWidth = sIconLe.preferredWidth = 24;
+                sIconLe.minHeight = sIconLe.preferredHeight = 24;
+                controls.StorageBadgeIcon = FullImage(sIcon, sprites.IconAlert, StatusWarn, raycast: false);
+            }
             controls.StorageBadgeText = Caption(storagePill, "", 22, StatusWarn, true);
             controls.StorageBadgeRoot = storageWrap.gameObject;
             controls.StorageBadgeRoot.SetActive(false);
@@ -939,8 +1022,15 @@ namespace Eutopos.Capture
             var toastHlg = toast.GetComponent<HorizontalLayoutGroup>();
             toastHlg.padding = new RectOffset(22, 22, 12, 12);
             toastHlg.childAlignment = TextAnchor.MiddleCenter;
-            SlicedPill(toast, sprites.GlassPillBg, GlassElevated, 52f, raycast: false);
-            controls.ToastBorder = AddPillRimOverlay(toast, sprites.GlassPillRim, GlassRim, 52f);
+            if (hudLite)
+            {
+                Fill(toast, Panel, raycast: false);
+            }
+            else
+            {
+                SlicedPill(toast, sprites.GlassPillBg, GlassElevated, 52f, raycast: false);
+                controls.ToastBorder = AddPillRimOverlay(toast, sprites.GlassPillRim, GlassRim, 52f);
+            }
             controls.ToastText = Caption(toast, "", 22, StatusWarn, true);
             controls.ToastText.alignment = TextAnchor.MiddleCenter;
             controls.ToastCard = toast;
@@ -951,8 +1041,15 @@ namespace Eutopos.Capture
             // Glass Action Banner: Resume Segment (placed directly above mode switcher in thumb zone)
             var resumeBanner = Column(bottomZone, "Resume Segment Banner", 14, new RectOffset(24, 24, 18, 18));
             resumeBanner.GetComponent<VerticalLayoutGroup>().childAlignment = TextAnchor.MiddleCenter;
-            Sliced(resumeBanner, sprites.GlassCardBg, GlassElevated, raycast: true);
-            AddBorderOverlay(resumeBanner, sprites.GlassCardRim, GlassRimWarn);
+            if (hudLite)
+            {
+                Fill(resumeBanner, Panel, raycast: true);
+            }
+            else
+            {
+                Sliced(resumeBanner, sprites.GlassCardBg, GlassElevated, raycast: true);
+                AddBorderOverlay(resumeBanner, sprites.GlassCardRim, GlassRimWarn);
+            }
             controls.ResumeBannerText = Caption(resumeBanner, "", 23, StatusWarn, true);
             controls.ResumeBannerText.alignment = TextAnchor.MiddleCenter;
             controls.ResumeButton = CreateGlassPillButton(resumeBanner, "Resume Segment", AccentGlass, OnAccent,
@@ -964,31 +1061,45 @@ namespace Eutopos.Capture
             controls.ResumeBannerRoot = resumeBanner.gameObject;
             controls.ResumeBannerRoot.SetActive(false);
 
-            // Concentric iOS Glass Sliding Mode Switcher (Manual | Auto) — 2x retina exact capsule (zero 9-slice distortion!)
+            // Concentric iOS Glass Sliding Mode Switcher (Manual | Auto)
             var switcherWrap = CenterWrap(bottomZone, "Mode Switcher Wrap");
             var switcher = Node(switcherWrap, "Mode Switcher");
             var swLe = switcher.gameObject.AddComponent<LayoutElement>();
             swLe.minWidth = swLe.preferredWidth = ModePillWidth;
             swLe.minHeight = swLe.preferredHeight = ModePillHeight;
-            FullImage(switcher, sprites.GlassModeOuterBg, GlassSurface, raycast: true);
-            var swRim = Node(switcher, "Rim");
-            swRim.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
-            Stretch(swRim);
-            FullImage(swRim, sprites.GlassModeOuterRim, GlassRim, raycast: false);
+            if (hudLite)
+            {
+                Fill(switcher, Panel, raycast: true);
+            }
+            else
+            {
+                FullImage(switcher, sprites.GlassModeOuterBg, GlassSurface, raycast: true);
+                var swRim = Node(switcher, "Rim");
+                swRim.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+                Stretch(swRim);
+                FullImage(swRim, sprites.GlassModeOuterRim, GlassRim, raycast: false);
+            }
             controls.ModeSwitcherRoot = switcherWrap.gameObject;
             controls.ModeSwitcherGroup = switcher.gameObject.AddComponent<CanvasGroup>();
 
-            // Concentric sliding glass thumb behind the two transparent tabs (exact 128x54 at 2x retina)
+            // Concentric sliding glass thumb behind the two transparent tabs
             var thumb = Node(switcher, "Sliding Thumb");
             thumb.anchorMin = thumb.anchorMax = new Vector2(0.5f, 0.5f);
             thumb.pivot = new Vector2(0.5f, 0.5f);
             thumb.sizeDelta = new Vector2(ModeThumbWidth, ModeThumbHeight);
             thumb.anchoredPosition = new Vector2(-ModeThumbOffsetX, 0f);
-            FullImage(thumb, sprites.GlassModeThumbBg, AccentGlass, raycast: false);
-            var thumbRim = Node(thumb, "Rim");
-            thumbRim.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
-            Stretch(thumbRim);
-            FullImage(thumbRim, sprites.GlassModeThumbRim, GlassRimSoft, raycast: false);
+            if (hudLite)
+            {
+                Fill(thumb, Accent, raycast: false);
+            }
+            else
+            {
+                FullImage(thumb, sprites.GlassModeThumbBg, AccentGlass, raycast: false);
+                var thumbRim = Node(thumb, "Rim");
+                thumbRim.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+                Stretch(thumbRim);
+                FullImage(thumbRim, sprites.GlassModeThumbRim, GlassRimSoft, raycast: false);
+            }
             controls.ModeThumb = thumb;
 
             // Left half: Manual hit button + label
@@ -1039,12 +1150,12 @@ namespace Eutopos.Capture
             leftVlg.childAlignment = TextAnchor.MiddleCenter;
             leftVlg.childForceExpandWidth = false;
             leftCol.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1;
-            controls.UndoButton = CreateGlassCircleButton(leftCol, "Undo 1", sprites.IconUndo, 96, 40,
+            controls.UndoButton = CreateGlassCircleButton(leftCol, "Undo 1", sprites?.IconUndo, 96, 40,
                 GlassSurface, Ink, GlassRim, onUndo);
             controls.UndoGroup = leftCol.gameObject.AddComponent<CanvasGroup>();
             var undoLabel = Caption(leftCol, "Undo 1", 21, InkSecondary, true);
             undoLabel.alignment = TextAnchor.MiddleCenter;
-            AddLegibilityShadow(undoLabel);
+            if (!hudLite) AddLegibilityShadow(undoLabel);
 
             // Center Column: Double-Ring Adaptive Shutter (76 dp = 152 px)
             var centerCol = Column(actions, "Shutter Column", 0, new RectOffset(0, 0, 0, 0));
@@ -1074,12 +1185,16 @@ namespace Eutopos.Capture
             // Outer track ring
             var trackGo = Node(visual, "Track Ring");
             Stretch(trackGo);
-            controls.ShutterTrackRing = FullImage(trackGo, sprites.ShutterRing, ShutterTrack, raycast: false);
+            controls.ShutterTrackRing = hudLite
+                ? Fill(trackGo, ShutterTrack, raycast: false)
+                : FullImage(trackGo, sprites.ShutterRing, ShutterTrack, raycast: false);
 
             // Outer radial 360 progress ring (AutoActive)
             var progGo = Node(visual, "Progress Ring");
             Stretch(progGo);
-            controls.ShutterProgressRing = FullImage(progGo, sprites.ShutterRing, AccentBright, raycast: false);
+            controls.ShutterProgressRing = hudLite
+                ? Fill(progGo, AccentBright, raycast: false)
+                : FullImage(progGo, sprites.ShutterRing, AccentBright, raycast: false);
             controls.ShutterProgressRing.type = Image.Type.Filled;
             controls.ShutterProgressRing.fillMethod = Image.FillMethod.Radial360;
             controls.ShutterProgressRing.fillOrigin = (int)Image.Origin360.Top;
@@ -1091,13 +1206,17 @@ namespace Eutopos.Capture
             var diskGo = Node(visual, "Inner Disk");
             diskGo.anchorMin = diskGo.anchorMax = new Vector2(0.5f, 0.5f);
             diskGo.sizeDelta = new Vector2(114, 114);
-            controls.ShutterInnerDisk = FullImage(diskGo, sprites.GlassCircleBg, Ink, raycast: false);
+            controls.ShutterInnerDisk = hudLite
+                ? Fill(diskGo, Ink, raycast: false)
+                : FullImage(diskGo, sprites.GlassCircleBg, Ink, raycast: false);
 
             // State icon inside disk (Pause / Play / Lock)
             var iconGo = Node(diskGo, "State Icon");
             iconGo.anchorMin = iconGo.anchorMax = new Vector2(0.5f, 0.5f);
             iconGo.sizeDelta = new Vector2(46, 46);
-            controls.ShutterStateIcon = FullImage(iconGo, sprites.IconPause, OnAccent, raycast: false);
+            controls.ShutterStateIcon = hudLite
+                ? Fill(iconGo, OnAccent, raycast: false)
+                : FullImage(iconGo, sprites.IconPause, OnAccent, raycast: false);
             controls.ShutterStateIcon.gameObject.SetActive(false);
 
             // Right Column: Glass Points Toggle
@@ -1106,13 +1225,14 @@ namespace Eutopos.Capture
             rightVlg.childAlignment = TextAnchor.MiddleCenter;
             rightVlg.childForceExpandWidth = false;
             rightCol.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1;
-            controls.PointsButton = CreateGlassCircleButton(rightCol, "Points", sprites.IconPoints, 96, 42,
+            controls.PointsButton = CreateGlassCircleButton(rightCol, "Points", sprites?.IconPoints, 96, 42,
                 GlassSurface, Ink, GlassRim, onTogglePoints);
             controls.PointsBg = (Image)controls.PointsButton.targetGraphic;
-            controls.PointsIcon = controls.PointsButton.transform.Find("Icon").GetComponent<Image>();
+            var pointsIconTf = controls.PointsButton.transform.Find("Icon");
+            controls.PointsIcon = pointsIconTf != null ? pointsIconTf.GetComponent<Image>() : null;
             controls.PointsLabel = Caption(rightCol, "Points", 21, InkSecondary, true);
             controls.PointsLabel.alignment = TextAnchor.MiddleCenter;
-            AddLegibilityShadow(controls.PointsLabel);
+            if (!hudLite) AddLegibilityShadow(controls.PointsLabel);
 
             return controls;
         }
@@ -1175,8 +1295,10 @@ namespace Eutopos.Capture
                 le.minWidth = minWidth;
                 le.preferredWidth = minWidth;
             }
-            var image = SlicedPill(rect, accentGlass ? sprites.GlassAccentPillBg : sprites.GlassPillBg, bg, height, raycast: true);
-            if (rim.a > 0f) AddPillRimOverlay(rect, sprites.GlassPillRim, rim, height);
+            var image = hudLite
+                ? Fill(rect, accentGlass ? Accent : Panel, raycast: true)
+                : SlicedPill(rect, accentGlass ? sprites.GlassAccentPillBg : sprites.GlassPillBg, bg, height, raycast: true);
+            if (!hudLite && rim.a > 0f) AddPillRimOverlay(rect, sprites.GlassPillRim, rim, height);
             var btn = rect.gameObject.AddComponent<Button>();
             btn.targetGraphic = image;
             var colors = btn.colors;
@@ -1196,17 +1318,28 @@ namespace Eutopos.Capture
             var le = rect.gameObject.AddComponent<LayoutElement>();
             le.minWidth = le.preferredWidth = diameter;
             le.minHeight = le.preferredHeight = diameter;
-            var bgImg = FullImage(rect, sprites.GlassCircleBg, bg, raycast: true);
-            if (rim.a > 0f)
+            var bgImg = hudLite
+                ? Fill(rect, Panel, raycast: true)
+                : FullImage(rect, sprites.GlassCircleBg, bg, raycast: true);
+            if (!hudLite && rim.a > 0f)
             {
                 var bGo = Node(rect, "Rim");
                 Stretch(bGo);
                 FullImage(bGo, sprites.GlassCircleRim, rim, raycast: false);
             }
-            var iconGo = Node(rect, "Icon");
-            iconGo.anchorMin = iconGo.anchorMax = new Vector2(0.5f, 0.5f);
-            iconGo.sizeDelta = new Vector2(iconSize, iconSize);
-            FullImage(iconGo, iconSprite, iconColor, raycast: false);
+            if (iconSprite != null)
+            {
+                var iconGo = Node(rect, "Icon");
+                iconGo.anchorMin = iconGo.anchorMax = new Vector2(0.5f, 0.5f);
+                iconGo.sizeDelta = new Vector2(iconSize, iconSize);
+                FullImage(iconGo, iconSprite, iconColor, raycast: false);
+            }
+            else if (hudLite)
+            {
+                var caption = Caption(rect, name, 18, iconColor, true);
+                Stretch(caption.rectTransform, 6);
+                caption.alignment = TextAnchor.MiddleCenter;
+            }
             var btn = rect.gameObject.AddComponent<Button>();
             btn.targetGraphic = bgImg;
             if (action != null) btn.onClick.AddListener(() => action());
