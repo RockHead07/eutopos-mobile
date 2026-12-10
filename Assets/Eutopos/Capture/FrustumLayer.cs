@@ -1,7 +1,10 @@
+using System;
 using System.Collections.Generic;
 using Eutopos.Core.Capture;
 using UnityEngine;
 using UnityEngine.Rendering;
+using NQuaternion = System.Numerics.Quaternion;
+using NVector = System.Numerics.Vector3;
 
 namespace Eutopos.Capture
 {
@@ -33,7 +36,11 @@ namespace Eutopos.Capture
             draw.receiveShadows = false;
         }
 
-        public void Rebuild(IReadOnlyList<FrameRecord> mapping, IReadOnlyList<FrameRecord> queries, OverlaySegments overlay)
+        public void Rebuild(
+            IReadOnlyList<FrameRecord> mapping,
+            IReadOnlyList<FrameRecord> queries,
+            OverlaySegments overlay,
+            Func<FrameRecord, (NVector Position, NQuaternion Rotation)> mapPoseResolver = null)
         {
             vertices.Clear();
             colors.Clear();
@@ -46,10 +53,11 @@ namespace Eutopos.Capture
                 var photo = mapping[i];
                 if (!overlay.Shows(photo.Segment)) continue;
                 Color32 color = photo.Segment != segment ? Gray : i == lastMap ? Yellow : segment == 0 ? Green : Orange;
-                Add(photo, color);
+                var pose = mapPoseResolver != null ? mapPoseResolver(photo) : (photo.Position, photo.Rotation);
+                Add(photo, pose.Position, pose.Rotation, color);
             }
             foreach (var photo in queries)
-                if (overlay.Shows(photo.Segment)) Add(photo, photo.Segment == segment ? Blue : Gray);
+                if (overlay.Shows(photo.Segment)) Add(photo, photo.Position, photo.Rotation, photo.Segment == segment ? Blue : Gray);
 
             mesh.Clear();
             mesh.SetVertices(vertices);
@@ -57,12 +65,12 @@ namespace Eutopos.Capture
             mesh.SetIndices(indices, MeshTopology.Lines, 0);
         }
 
-        void Add(FrameRecord photo, Color32 color)
+        void Add(FrameRecord photo, NVector position, NQuaternion rotation, Color32 color)
         {
             var k = photo.K;
             if (k.Fx <= 0 || k.Fy <= 0 || k.Width <= 0 || k.Height <= 0) return;
-            var p = new Vector3(photo.Position.X, photo.Position.Y, photo.Position.Z);
-            var q = new Quaternion(photo.Rotation.X, photo.Rotation.Y, photo.Rotation.Z, photo.Rotation.W);
+            var p = new Vector3(position.X, position.Y, position.Z);
+            var q = new Quaternion(rotation.X, rotation.Y, rotation.Z, rotation.W);
             float left = -k.Cx * Depth / k.Fx, right = (k.Width - k.Cx) * Depth / k.Fx;
             float top = k.Cy * Depth / k.Fy, bottom = (k.Cy - k.Height) * Depth / k.Fy;
             int start = vertices.Count;

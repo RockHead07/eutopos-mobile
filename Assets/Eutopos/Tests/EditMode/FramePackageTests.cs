@@ -126,5 +126,51 @@ namespace Eutopos.Core.Tests
             Assert.That(reused, Is.EqualTo(path));
             Assert.That(File.ReadAllBytes(reused), Is.EqualTo(original));
         }
+
+        [Test]
+        public void PackageExcludesFramesAnchoredFile()
+        {
+            var r1 = new FrameRecord
+            {
+                TimestampNs = 1000, Position = new Vector3(1f, 2f, 3f), Rotation = Quaternion.Identity,
+                Tracking = "Tracking", K = new Intrinsics(600, 610, 300, 400, 600, 800), Segment = 0,
+            };
+            var r2 = new FrameRecord
+            {
+                TimestampNs = 2000, Position = new Vector3(2f, 2f, 3f), Rotation = Quaternion.Identity,
+                Tracking = "Tracking", K = new Intrinsics(600, 610, 300, 400, 600, 800), Segment = 1,
+            };
+            session.Add("peta", Jpeg, r1);
+            session.Add("peta", Jpeg, r2);
+
+            string anchoredPath = Path.Combine(session.Dir, "frames-anchored.jsonl");
+            var saved = session.Records("peta");
+            string line1 = AnchorFrames.AnchoredLine(saved[0], new Vector3(1.5f, 2f, 3f), Quaternion.Identity, "anc-1");
+            string line2 = AnchorFrames.AnchoredLine(saved[1], saved[1].Position, saved[1].Rotation, null);
+            File.WriteAllText(anchoredPath, line1 + "\n" + line2 + "\n");
+
+            var parsed1 = JObject.Parse(line1);
+            Assert.That(parsed1["position"][0].Value<float>(), Is.EqualTo(1.5f).Within(1e-4f));
+            Assert.That(parsed1["position_raw"][0].Value<float>(), Is.EqualTo(1f).Within(1e-4f));
+            Assert.That(parsed1["rotation_raw"].Count(), Is.EqualTo(4));
+            Assert.That(parsed1.Value<string>("anchor_id"), Is.EqualTo("anc-1"));
+            var parsed2 = JObject.Parse(line2);
+            Assert.That(parsed2["anchor_id"]?.Type, Is.EqualTo(JTokenType.Null));
+
+            string zipPath = FramePackage.Write(session, "peta",
+                CaptureMeta.Json("1.0", "Ponsel uji", DateTime.UtcNow, 2, 0, "peta"), "{}");
+            using var archive = new ZipArchive(File.OpenRead(zipPath), ZipArchiveMode.Read);
+            var entryNames = archive.Entries.Select(e => e.FullName).ToArray();
+            Assert.That(entryNames, Does.Not.Contain("frames-anchored.jsonl"));
+            Assert.That(entryNames, Is.EquivalentTo(new[]
+            {
+                "images/000001.jpg", "images/000002.jpg", "frames.jsonl", "meta.json", "configs.json",
+            }));
+            using var reader = new StreamReader(archive.GetEntry("frames.jsonl").Open());
+            string zippedFrames = reader.ReadToEnd();
+            Assert.That(zippedFrames, Is.EqualTo(File.ReadAllText(Path.Combine(session.Dir, "peta", "frames.jsonl"))));
+            Assert.That(zippedFrames, Does.Not.Contain("anchor_id"));
+            Assert.That(zippedFrames, Does.Not.Contain("position_raw"));
+        }
     }
 }

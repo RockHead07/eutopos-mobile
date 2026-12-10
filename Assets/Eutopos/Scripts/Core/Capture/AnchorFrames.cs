@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace Eutopos.Core.Capture
 {
@@ -65,6 +67,35 @@ namespace Eutopos.Core.Capture
             if (dot > 1.0) dot = 1.0;
             float degrees = (float)(2.0 * Math.Acos(dot) * (180.0 / Math.PI));
             return (meters, degrees);
+        }
+
+        public static string AnchoredLine(
+            FrameRecord record,
+            Vector3 resolvedPosition,
+            Quaternion resolvedRotation,
+            string anchorId)
+        {
+            if (record == null) throw new ArgumentNullException(nameof(record));
+            var k = record.K;
+            var rawP = record.Position;
+            var rawQ = record.Rotation;
+            return new JObject
+            {
+                ["file"] = record.File,
+                ["t_ns"] = record.TimestampNs,
+                ["position"] = new JArray(resolvedPosition.X, resolvedPosition.Y, resolvedPosition.Z),
+                ["rotation_xyzw"] = new JArray(resolvedRotation.X, resolvedRotation.Y, resolvedRotation.Z, resolvedRotation.W),
+                ["tracking"] = record.Tracking,
+                ["K"] = new JObject
+                {
+                    ["fx"] = k.Fx, ["fy"] = k.Fy, ["cx"] = k.Cx, ["cy"] = k.Cy,
+                    ["width"] = k.Width, ["height"] = k.Height,
+                },
+                ["segment"] = record.Segment,
+                ["position_raw"] = new JArray(rawP.X, rawP.Y, rawP.Z),
+                ["rotation_raw"] = new JArray(rawQ.X, rawQ.Y, rawQ.Z, rawQ.W),
+                ["anchor_id"] = anchorId != null ? (JToken)anchorId : JValue.CreateNull(),
+            }.ToString(Formatting.None);
         }
 
         static Quaternion NormalizeOrIdentity(Quaternion q)

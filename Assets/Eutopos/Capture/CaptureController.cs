@@ -13,6 +13,7 @@ using UnityEngine.Profiling;
 using Stopwatch = System.Diagnostics.Stopwatch;
 using UnityEngine.XR.ARFoundation;
 using UnityEngine.XR.ARSubsystems;
+using Unity.XR.CoreUtils;
 using NVector = System.Numerics.Vector3;
 using NQuaternion = System.Numerics.Quaternion;
 
@@ -39,6 +40,7 @@ namespace Eutopos.Capture
         Camera arCamera;
         FrustumLayer frustums;
         PointLayer points;
+        AnchorTracker anchorTracker;
         PoseContinuity continuity;
         CaptureTrackingGate trackingGate;
         readonly OverlaySegments overlay = new OverlaySegments();
@@ -104,6 +106,13 @@ namespace Eutopos.Capture
             points = Layer<PointLayer>("Titik ARCore");
             points.EnabledByConfig = bench.PointsOverlay;
             points.Initialize(pointCloudManager, geometryMaterial);
+            anchorTracker = Layer<AnchorTracker>("Pelacak anchor");
+            GameObject xrOrigin = pointCloudManager != null
+                ? (pointCloudManager.GetComponentInParent<XROrigin>()?.gameObject ?? pointCloudManager.gameObject)
+                : (cameraManager != null ? cameraManager.GetComponentInParent<XROrigin>()?.gameObject : null);
+            anchorTracker.Initialize(xrOrigin, WriteDiagnostic,
+                () => Math.Max(0.0, Time.realtimeSinceStartupAsDouble - cameraOpenedAt),
+                RebuildFrustums);
             if (string.IsNullOrWhiteSpace(appToken)) ShowSettings(ShowHome);
             else ShowHome();
         }
@@ -119,7 +128,12 @@ namespace Eutopos.Capture
         {
             revision++;
             StopShot();
-            if (IsCamera && target != ScreenView.Record && target != ScreenView.Test) perfLog?.FlushBlocking();
+            if (IsCamera && target != ScreenView.Record && target != ScreenView.Test)
+            {
+                WriteAnchoredSnapshot();
+                anchorTracker?.ClearSession();
+                perfLog?.FlushBlocking();
+            }
             screen = target;
             deviceBridge?.ClearPendingVolumePress();
             deviceBridge?.SetCameraOrientation(IsCamera);
@@ -320,6 +334,7 @@ namespace Eutopos.Capture
             autoPaused = false;
             pointDisplay = false;
             points.Clear();
+            anchorTracker?.ClearSession();
             notice = null;
             noticeIsWarning = true;
             freeBytes = AvailableStorage();
@@ -457,6 +472,7 @@ namespace Eutopos.Capture
             ObservePose(ToNum(arCamera.transform.position), now,
                 arSession.subsystem?.trackingState == TrackingState.Tracking);
             SamplePerformance(now);
+            anchorTracker?.Tick(now);
             if (taking && now >= shotTimeout)
             {
                 StopShot();
@@ -612,6 +628,11 @@ namespace Eutopos.Capture
                     TimestampNs = frame.TimestampNs, Position = position, Rotation = ToNum(frame.CamRotU),
                     Tracking = "Tracking", K = frame.K, Segment = CurrentSegment,
                 });
+                if (role == MapRole)
+                {
+                    var mapRecords = session.Records(MapRole);
+                    if (mapRecords.Count > 0) anchorTracker?.AttachMapPhoto(mapRecords[mapRecords.Count - 1]);
+                }
                 double saveMs = CapturePerf.ElapsedMs(saveStart);
                 freeBytes = Math.Max(0, freeBytes - frame.Jpeg.LongLength);
                 RebuildFrustums();
@@ -641,8 +662,15 @@ namespace Eutopos.Capture
             if (taking || ui.IsModalOpen) return;
             try
             {
+                string removedMapFile = null;
+                if (CurrentRole == MapRole)
+                {
+                    var mapRecords = session.Records(MapRole);
+                    if (mapRecords.Count > 0) removedMapFile = mapRecords[mapRecords.Count - 1].File;
+                }
                 if (session.UndoLast(CurrentRole))
                 {
+                    if (removedMapFile != null) anchorTracker?.RemoveMapPhoto(removedMapFile);
                     RebuildFrustums();
                     SetNotice("1 photo removed", 2.5, warning: false);
                 }
@@ -661,6 +689,7 @@ namespace Eutopos.Capture
             {
                 if (screen == ScreenView.Record && session.Count(MapRole) > 0)
                 {
+                    WriteAnchoredSnapshot();
                     session.SetStage(SessionStage.Testing);
                     ShowCamera(true);
                 }
@@ -676,14 +705,22 @@ namespace Eutopos.Capture
             }
         }
 
+        void WriteAnchoredSnapshot()
+        {
+            if (session == null || anchorTracker == null) return;
+            anchorTracker.WriteAnchoredFile(session.Dir, session.Records(MapRole));
+        }
+
         void RebuildFrustums()
         {
+            if (session == null) return;
             if (!bench.FrustumOverlay)
             {
                 frustums.gameObject.SetActive(false);
                 return;
             }
-            frustums.Rebuild(session.Records(MapRole), session.Records(TestRole), overlay);
+            frustums.Rebuild(session.Records(MapRole), session.Records(TestRole), overlay,
+                anchorTracker != null ? (Func<FrameRecord, (NVector, NQuaternion)>)anchorTracker.ResolvePose : null);
         }
 
         void SetNotice(string message, double seconds = 2, bool warning = true)
@@ -1108,6 +1145,7 @@ namespace Eutopos.Capture
                 revision++;
                 continuity.Suspend();
                 ResetPerfWindow();
+                WriteAnchoredSnapshot();
                 perfLog?.FlushBlocking();
                 tracking = false;
                 trackingGate.Interrupt();
@@ -1128,6 +1166,8 @@ namespace Eutopos.Capture
             if (cameraManager != null) cameraManager.frameReceived -= OnCameraFrame;
             StopShot();
             PauseTransfer();
+            if (IsCamera) WriteAnchoredSnapshot();
+            anchorTracker?.ClearSession();
             perfLog?.FlushBlocking();
 #if UNITY_ANDROID && !UNITY_EDITOR
             androidPowerManager?.Dispose();
