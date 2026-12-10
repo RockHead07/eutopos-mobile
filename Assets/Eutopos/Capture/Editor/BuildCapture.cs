@@ -33,6 +33,7 @@ namespace Eutopos.Capture.EditorTools
             string originalId = PlayerSettings.GetApplicationIdentifier(android);
             string originalName = PlayerSettings.productName;
             bool originalBundle = EditorUserBuildSettings.buildAppBundle;
+            bool originalFrameTimingStats = PlayerSettings.enableFrameTimingStats;
             var launcherIcon = AssetDatabase.LoadAssetAtPath<Texture2D>(IconPath)
                 ?? throw new FileNotFoundException("Ikon Eutopos Capture tidak ditemukan.", IconPath);
             var iconKinds = PlayerSettings.GetSupportedIconKinds(android);
@@ -52,6 +53,8 @@ namespace Eutopos.Capture.EditorTools
                     PlayerSettings.SetPlatformIcons(android, kind, slots);
                 }
                 EditorUserBuildSettings.buildAppBundle = false;
+                // Aktifkan statistik FrameTimingManager sementara agar diagnostik v2 merekam cpu_main/cpu_render/gpu di build Release.
+                PlayerSettings.enableFrameTimingStats = true;
                 var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
                 {
                     scenes = new[] { ScenePath },
@@ -66,6 +69,7 @@ namespace Eutopos.Capture.EditorTools
             }
             finally
             {
+                PlayerSettings.enableFrameTimingStats = originalFrameTimingStats;
                 EditorUserBuildSettings.buildAppBundle = originalBundle;
                 PlayerSettings.productName = originalName;
                 PlayerSettings.SetApplicationIdentifier(android, originalId);

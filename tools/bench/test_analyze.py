@@ -80,3 +80,18 @@ def test_locked_decision_rules() -> None:
     assert decision["regression_proven"] is True
     assert decision["primary_suspects"] == ["R3", "R5"]
     assert decision["heat_trigger_proven"] is True
+
+
+def test_heat_trigger_when_cold_baseline_has_zero_stalls() -> None:
+    hot_stalls = {
+        "R2": {"stalls_per_min": 0.0, "tracking_loss_count": 0},
+        "R6": {"stalls_per_min": 4.0, "tracking_loss_count": 1},
+    }
+    assert evaluate_decisions(hot_stalls)["heat_trigger_proven"] is True
+
+    both_zero = {
+        "R2": {"stalls_per_min": 0.0, "tracking_loss_count": 0},
+        "R6": {"stalls_per_min": 0.0, "tracking_loss_count": 0},
+    }
+    assert evaluate_decisions(both_zero)["heat_trigger_proven"] is False
+

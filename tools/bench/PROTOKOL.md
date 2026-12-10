@@ -79,27 +79,33 @@ Catatan urutan praktis: jalankan **R2 dulu lalu langsung R6** saat HP masih pana
 
 ### R3 (HEAD, `hud_lite` + tanpa overlay, dingin)
 1. Tunggu HP dingin (`thermal_status = 0`).
-2. Pasang `bench.json` lalu restart paksa aplikasi agar konfigurasi terbaca saat `Start()`:
+2. Pasang `bench.json` (tulis lokal lalu `adb push` agar kutip tidak rusak di PowerShell 5.1), verifikasi isinya, lalu restart paksa aplikasi agar konfigurasi terbaca saat `Start()`:
    ```powershell
-   adb shell 'echo "{\"hud_lite\":true,\"points_overlay\":false,\"frustum_overlay\":false}" > /sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json'
+   [IO.File]::WriteAllText("$env:TEMP\bench.json", '{"hud_lite":true,"points_overlay":false,"frustum_overlay":false}', (New-Object Text.UTF8Encoding($false)))
+   adb push "$env:TEMP\bench.json" /sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json
+   adb shell cat /sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json
    adb shell am force-stop com.rockhead07.eutopos.capture
    ```
 3. Mulai sampler ke `r3-sampler.csv`, jalankan rute loop 5 menit, hentikan sampler, dan tarik diagnostik ke `r3-diag.jsonl`.
 
 ### R4 (HEAD, `encode_on_main=true`, dingin)
 1. Tunggu HP dingin (`thermal_status = 0`).
-2. Pasang `bench.json` dan restart aplikasi:
+2. Pasang `bench.json`, verifikasi isinya, dan restart aplikasi:
    ```powershell
-   adb shell 'echo "{\"encode_on_main\":true}" > /sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json'
+   [IO.File]::WriteAllText("$env:TEMP\bench.json", '{"encode_on_main":true}', (New-Object Text.UTF8Encoding($false)))
+   adb push "$env:TEMP\bench.json" /sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json
+   adb shell cat /sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json
    adb shell am force-stop com.rockhead07.eutopos.capture
    ```
 3. Mulai sampler ke `r4-sampler.csv`, jalankan rute loop 5 menit, hentikan sampler, dan tarik diagnostik ke `r4-diag.jsonl`.
 
 ### R5 (HEAD, `camera_max_long_side=1280`, dingin)
 1. Tunggu HP dingin (`thermal_status = 0`).
-2. Pasang `bench.json` dan restart aplikasi:
+2. Pasang `bench.json`, verifikasi isinya, dan restart aplikasi:
    ```powershell
-   adb shell 'echo "{\"camera_max_long_side\":1280}" > /sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json'
+   [IO.File]::WriteAllText("$env:TEMP\bench.json", '{"camera_max_long_side":1280}', (New-Object Text.UTF8Encoding($false)))
+   adb push "$env:TEMP\bench.json" /sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json
+   adb shell cat /sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json
    adb shell am force-stop com.rockhead07.eutopos.capture
    ```
 3. Mulai sampler ke `r5-sampler.csv`, jalankan rute loop 5 menit, hentikan sampler, dan tarik diagnostik ke `r5-diag.jsonl`.

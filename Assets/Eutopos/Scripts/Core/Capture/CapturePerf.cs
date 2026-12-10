@@ -165,8 +165,13 @@ namespace Eutopos.Core.Capture
             if (Interlocked.CompareExchange(ref flushing, 1, 0) != 0) return Task.CompletedTask;
             return Task.Run(() =>
             {
-                try { DrainAndWrite(); }
-                finally { Volatile.Write(ref flushing, 0); }
+                while (true)
+                {
+                    try { DrainAndWrite(); }
+                    finally { Volatile.Write(ref flushing, 0); }
+                    if (failed || queue.IsEmpty) break;
+                    if (Interlocked.CompareExchange(ref flushing, 1, 0) != 0) break;
+                }
             });
         }
 

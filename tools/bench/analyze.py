@@ -59,7 +59,11 @@ def _read_diag(diag_path: Path) -> dict[str, Any]:
         raw = raw.strip()
         if not raw:
             continue
-        item = json.loads(raw)
+        try:
+            item = json.loads(raw)
+        except json.JSONDecodeError:
+            # Abaikan baris akhir terpotong bila aplikasi dihentikan paksa saat menulis.
+            continue
         event = item.get("event")
         ts = _safe_float(item.get("t_s"))
         if ts is not None:
@@ -312,12 +316,15 @@ def evaluate_decisions(runs: dict[str, dict[str, Any]]) -> dict[str, Any]:
             if rate is not None and rate <= 0.5 * r2_diag_rate:
                 primary_suspects.append(key)
 
-    # Panas sebagai pemicu: R6 >= 2x macet/menit dibanding R2.
+    # Panas sebagai pemicu: R6 >= 2x macet/menit dibanding R2 (atau R2 = 0 dan R6 > 0).
     heat_trigger_proven = False
-    if r6 is not None and r2_diag_rate is not None and r2_diag_rate > 0:
+    if r6 is not None and r2_diag_rate is not None:
         r6_rate = r6.get("stalls_per_min")
         if r6_rate is not None:
-            heat_trigger_proven = r6_rate >= 2.0 * r2_diag_rate
+            heat_trigger_proven = (
+                (r2_diag_rate > 0 and r6_rate >= 2.0 * r2_diag_rate)
+                or (r2_diag_rate == 0 and r6_rate > 0)
+            )
 
     verdicts = []
     if regression_proven:

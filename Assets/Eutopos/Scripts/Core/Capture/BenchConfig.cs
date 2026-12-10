@@ -25,8 +25,8 @@ namespace Eutopos.Core.Capture
             try
             {
                 string json = File.ReadAllText(path);
-                var cfg = Parse(json, onWarning);
-                cfg.LoadedFromFile = true;
+                var cfg = ParseInternal(json, onWarning, out bool parsedOk);
+                cfg.LoadedFromFile = parsedOk;
                 return cfg;
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException ||
@@ -37,8 +37,12 @@ namespace Eutopos.Core.Capture
             }
         }
 
-        public static BenchConfig Parse(string json, Action<string> onWarning = null)
+        public static BenchConfig Parse(string json, Action<string> onWarning = null) =>
+            ParseInternal(json, onWarning, out _);
+
+        static BenchConfig ParseInternal(string json, Action<string> onWarning, out bool parsedOk)
         {
+            parsedOk = false;
             if (string.IsNullOrWhiteSpace(json))
             {
                 onWarning?.Invoke("bench.json is empty; falling back to defaults.");
@@ -118,6 +122,7 @@ namespace Eutopos.Core.Capture
             {
                 onWarning?.Invoke("bench.json ignored unknown key(s): " + string.Join(", ", unknownKeys));
             }
+            parsedOk = true;
             return cfg;
         }
 
@@ -147,12 +152,16 @@ namespace Eutopos.Core.Capture
         {
             if (token != null && token.Type == JTokenType.Integer)
             {
-                long raw = token.Value<long>();
-                if (raw >= 0 && raw <= int.MaxValue)
+                try
                 {
-                    value = (int)raw;
-                    return true;
+                    long raw = token.Value<long>();
+                    if (raw >= 0 && raw <= int.MaxValue)
+                    {
+                        value = (int)raw;
+                        return true;
+                    }
                 }
+                catch (OverflowException) { }
             }
             value = 0;
             return false;

@@ -52,9 +52,15 @@ namespace Eutopos.Capture
         readonly FrameTiming[] frameTimings = new FrameTiming[1];
         PerfLogWriter perfLog;
         BenchConfig bench = BenchConfig.Default;
-        double cameraOpenedAt, nextDiagnostic;
+        double cameraOpenedAt, nextDiagnostic, nextThermalHeadroom;
         int lastThermal = -1;
+        float lastThermalHeadroom = -1f;
         float lastFrameMs;
+#if UNITY_ANDROID && !UNITY_EDITOR
+        int androidSdkInt = -1;
+        AndroidJavaObject androidPowerManager;
+        bool androidPowerInit;
+#endif
         long lastCameraTimestampNs;
         bool hasLastCameraTimestamp;
         string workspace, configError, appToken;
@@ -113,7 +119,7 @@ namespace Eutopos.Capture
         {
             revision++;
             StopShot();
-            if (IsCamera && target != ScreenView.Record && target != ScreenView.Test) perfLog?.FlushAsync();
+            if (IsCamera && target != ScreenView.Record && target != ScreenView.Test) perfLog?.FlushBlocking();
             screen = target;
             deviceBridge?.ClearPendingVolumePress();
             deviceBridge?.SetCameraOrientation(IsCamera);
@@ -326,8 +332,10 @@ namespace Eutopos.Capture
             Switch(test ? ScreenView.Test : ScreenView.Record);
             cameraOpenedAt = Time.realtimeSinceStartupAsDouble;
             nextDiagnostic = cameraOpenedAt + 1;
+            nextThermalHeadroom = cameraOpenedAt;
             ResetPerfWindow();
             lastThermal = ThermalStatus();
+            lastThermalHeadroom = QueryThermalHeadroom(cameraOpenedAt);
             lastFrameMs = 0f;
             EnsurePerfLog();
             tracking = false;
@@ -439,6 +447,8 @@ namespace Eutopos.Capture
             ui.FitSafeArea();
             if (!IsCamera || paused) return;
             double now = Time.realtimeSinceStartupAsDouble;
+            // Catat durasi frame aktif sebelum ObservePose agar TrackingLossLine membawa durasi frame macet yang sama.
+            lastFrameMs = Time.unscaledDeltaTime * 1000f;
             if (now >= nextStorage)
             {
                 freeBytes = AvailableStorage();
@@ -760,8 +770,7 @@ namespace Eutopos.Capture
 
         void SamplePerformance(double now)
         {
-            float frameMs = Time.unscaledDeltaTime * 1000f;
-            lastFrameMs = frameMs;
+            float frameMs = lastFrameMs;
             frameSamples.Add(frameMs);
 
             FrameTimingManager.CaptureFrameTimings();
@@ -803,7 +812,7 @@ namespace Eutopos.Capture
             cameraTimestampsNs.Clear();
 
             lastThermal = ThermalStatus();
-            float headroom = ThermalHeadroom();
+            float headroom = QueryThermalHeadroom(now);
             if (window.FrameMs.HasValue)
             {
                 WriteDiagnostic(CapturePerf.WindowLine(now - cameraOpenedAt, TotalPhotos(),
@@ -827,17 +836,46 @@ namespace Eutopos.Capture
 
         void WriteDiagnostic(string line) => EnsurePerfLog()?.Enqueue(line);
 
-        static int ThermalStatus()
+        float QueryThermalHeadroom(double now)
+        {
+            // Android membatasi laju panggilan getThermalHeadroom (~10 detik); pakai cache di antara panggilan.
+            if (now >= nextThermalHeadroom)
+            {
+                lastThermalHeadroom = ThermalHeadroom();
+                nextThermalHeadroom = now + 10.0;
+            }
+            return lastThermalHeadroom;
+        }
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+        void EnsureAndroidPower()
+        {
+            if (androidPowerInit) return;
+            androidPowerInit = true;
+            try
+            {
+                using var version = new AndroidJavaClass("android.os.Build$VERSION");
+                androidSdkInt = version.GetStatic<int>("SDK_INT");
+                if (androidSdkInt < 29) return;
+                using var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+                using var activity = player.GetStatic<AndroidJavaObject>("currentActivity");
+                androidPowerManager = activity?.Call<AndroidJavaObject>("getSystemService", "power");
+            }
+            catch (AndroidJavaException)
+            {
+                androidPowerManager = null;
+            }
+        }
+#endif
+
+        int ThermalStatus()
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
             try
             {
-                using var version = new AndroidJavaClass("android.os.Build$VERSION");
-                if (version.GetStatic<int>("SDK_INT") < 29) return -1;
-                using var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
-                using var activity = player.GetStatic<AndroidJavaObject>("currentActivity");
-                using var power = activity?.Call<AndroidJavaObject>("getSystemService", "power");
-                return power?.Call<int>("getCurrentThermalStatus") ?? -1;
+                EnsureAndroidPower();
+                if (androidSdkInt < 29 || androidPowerManager == null) return -1;
+                return androidPowerManager.Call<int>("getCurrentThermalStatus");
             }
             catch (AndroidJavaException)
             {
@@ -848,18 +886,14 @@ namespace Eutopos.Capture
 #endif
         }
 
-        static float ThermalHeadroom()
+        float ThermalHeadroom()
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
             try
             {
-                using var version = new AndroidJavaClass("android.os.Build$VERSION");
-                if (version.GetStatic<int>("SDK_INT") < 30) return -1f;
-                using var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
-                using var activity = player.GetStatic<AndroidJavaObject>("currentActivity");
-                using var power = activity?.Call<AndroidJavaObject>("getSystemService", "power");
-                if (power == null) return -1f;
-                float headroom = power.Call<float>("getThermalHeadroom", 10);
+                EnsureAndroidPower();
+                if (androidSdkInt < 30 || androidPowerManager == null) return -1f;
+                float headroom = androidPowerManager.Call<float>("getThermalHeadroom", 10);
                 return float.IsFinite(headroom) ? headroom : -1f;
             }
             catch (AndroidJavaException)
@@ -1095,6 +1129,10 @@ namespace Eutopos.Capture
             StopShot();
             PauseTransfer();
             perfLog?.FlushBlocking();
+#if UNITY_ANDROID && !UNITY_EDITOR
+            androidPowerManager?.Dispose();
+            androidPowerManager = null;
+#endif
             deviceBridge?.Dispose();
             ui?.Dispose();
         }

@@ -22,10 +22,11 @@ $ErrorActionPreference = "Stop"
 function Invoke-Adb {
     param(
         [string[]]$AdbArgs,
-        [int]$TimeoutMs = 6000
+        [int]$TimeoutMs = 6000,
+        [switch]$NoSerial
     )
     $allArgs = @()
-    if (-not [string]::IsNullOrWhiteSpace($Serial)) {
+    if (-not $NoSerial -and -not [string]::IsNullOrWhiteSpace($Serial)) {
         $allArgs += @("-s", $Serial)
     }
     $allArgs += $AdbArgs
@@ -62,12 +63,14 @@ function Invoke-Adb {
     }
 }
 
-# Pilih layer SurfaceFlinger Unity untuk paket target.
+# Pilih layer SurfaceFlinger Unity untuk paket target (utamakan layer BLAST di Android 12+).
 function Find-UnityLayer {
     param([string]$ListOutput, [string]$Pkg)
     if ([string]::IsNullOrWhiteSpace($ListOutput)) { return $null }
     $escaped = [regex]::Escape($Pkg)
-    $lines = $ListOutput -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }
+    $lines = @($ListOutput -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
+    $blast = $lines | Where-Object { $_ -match "SurfaceView" -and $_ -match "BLAST" -and $_ -match $escaped -and $_ -notmatch "Background for" } | Select-Object -First 1
+    if ($blast) { return $blast }
     $sv = $lines | Where-Object { $_ -match "SurfaceView" -and $_ -match $escaped -and $_ -notmatch "Background for" } | Select-Object -First 1
     if ($sv) { return $sv }
     $fallback = $lines | Where-Object {
@@ -82,7 +85,8 @@ function Parse-SurfaceFlingerLatency {
     $empty = @{ Frames = 0; P50 = ""; P95 = ""; Max = ""; Stalls100 = 0 }
     if ([string]::IsNullOrWhiteSpace($Raw)) { return $empty }
 
-    $lines = $Raw -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }
+    # Paksa array agar keluaran 1 baris tidak memicu galat StrictMode di PowerShell 5.1.
+    $lines = @($Raw -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
     if ($lines.Count -lt 2) { return $empty }
 
     $presents = New-Object System.Collections.Generic.List[long]
@@ -98,7 +102,8 @@ function Parse-SurfaceFlingerLatency {
 
     $presents.Sort()
     $deltas = New-Object System.Collections.Generic.List[double]
-    $prev = $LastPresentNs.Value
+    # Hitung batas lintas poll hanya bila ring buffer 127 frame belum melingkar melewati sampel terakhir.
+    $prev = if ($LastPresentNs.Value -gt 0 -and $presents[0] -le $LastPresentNs.Value) { $LastPresentNs.Value } else { 0 }
     $stalls = 0
     foreach ($ts in $presents) {
         if ($ts -le $LastPresentNs.Value) { continue }
@@ -189,7 +194,7 @@ function Parse-CpuClusters {
 }
 
 # Pastikan server adb aktif sebelum mulai loop pengambilan sampel.
-[void](Invoke-Adb -AdbArgs @("start-server") -TimeoutMs 15000)
+[void](Invoke-Adb -AdbArgs @("start-server") -TimeoutMs 15000 -NoSerial)
 
 # Siapkan folder keluaran dan tulis header CSV.
 $outFull = [System.IO.Path]::GetFullPath($Out)
@@ -223,6 +228,9 @@ while ($true) {
         Write-Host "[$tStr s] adb_ok=0 ($($res.Error.Trim()))"
         $lastLayer = ""
         $lastPresentNs = 0
+        if ($Serial -match "^\d+\.\d+\.\d+\.\d+:\d+$") {
+            [void](Invoke-Adb -AdbArgs @("connect", $Serial) -TimeoutMs 3000 -NoSerial)
+        }
     }
     else {
         $outText = $res.Output

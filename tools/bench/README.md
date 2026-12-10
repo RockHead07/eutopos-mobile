@@ -1,6 +1,6 @@
 # Alat Pencatat Uji Ketahanan Eutopos Capture (`tools/bench`)
 
-Folder ini berisi pencatat metrik perangkat dari laptop lewat `adb` (`sampler.ps1`) yang bekerja untuk semua build APK, termasuk build fase 1 (`af24630`) yang belum memiliki diagnostik v2.
+Folder ini berisi pencatat metrik perangkat dari laptop lewat `adb` (`sampler.ps1`) yang bekerja untuk semua build APK, termasuk build fase 1 (`fd6b71f`) yang belum memiliki diagnostik v2.
 
 ## Menjalankan Sampler (USB)
 
