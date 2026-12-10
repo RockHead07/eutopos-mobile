@@ -119,6 +119,9 @@ namespace Eutopos.Core.Capture
                 ["last_frame_ms"] = lastFrameMs,
             }.ToString(Formatting.None);
 
+        public static string FeatureResetLine(double seconds) =>
+            new JObject { ["event"] = "feature_reset", ["t_s"] = seconds }.ToString(Formatting.None);
+
         public static string FeaturesLine(double seconds, FeatureWindow window, float cameraY, bool tracking,
             string notTrackingReason, int photos, int segment) =>
             new JObject

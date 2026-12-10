@@ -152,6 +152,16 @@ namespace Eutopos.Core.Tests
         }
 
         [Test]
+        public void FeatureResetLineMarksStartOfNewHistory()
+        {
+            string raw = CapturePerf.FeatureResetLine(121.5);
+            var json = JObject.Parse(raw);
+            Assert.That(json.Properties().Select(p => p.Name), Is.EquivalentTo(new[] { "event", "t_s" }));
+            Assert.That(json.Value<string>("event"), Is.EqualTo("feature_reset"));
+            Assert.That(json.Value<double>("t_s"), Is.EqualTo(121.5));
+        }
+
+        [Test]
         public void FeaturesLine_HasEventAndFields()
         {
             var raw = CapturePerf.FeaturesLine(15.25, new FeatureWindow(30, 4, 12, 21, 0.25, 0.75),

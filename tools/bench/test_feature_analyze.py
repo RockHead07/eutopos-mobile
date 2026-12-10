@@ -72,6 +72,27 @@ def test_five_prior_windows_exclude_same_time_future_and_previous_camera_stage(t
     assert result["duration_s"] == pytest.approx(12.5)
 
 
+@pytest.mark.parametrize("after_pause", range(6))
+def test_correction_after_pause_cannot_use_old_feature_windows(tmp_path, after_pause):
+    rows = [feature(t, 30, 0.1) for t in range(1, 11)]
+    rows += [feature(t, 10, 0.4) for t in range(11, 16)]
+    rows += [{"event": "feature_reset", "t_s": 16}]
+    rows += [feature(115 + t, 3, 1) for t in range(after_pause)]
+    rows += [correction(120.1)]
+    run = write_run(tmp_path, "paused", rows)
+
+    item = analyze_runs([(run, None)])["runs"][0]["corrections"][0]
+    assert item["prior_windows"] == after_pause
+    if after_pause == 5:
+        assert item["points_p50_mean_before"] == 3
+        assert item["below_floor_ratio_mean_before"] == 1
+        assert item["h1_match"] and item["h2_match"]
+    else:
+        assert item["points_p50_mean_before"] is None
+        assert item["below_floor_ratio_mean_before"] is None
+        assert not item["h1_match"] and not item["h2_match"]
+
+
 def test_empty_windows_are_reported_and_cannot_supply_a_complete_history(tmp_path):
     rows = [feature(t, 30, 0.2) for t in range(1, 8)]
     rows += [feature(8, 0, 0, frames=0), correction(9)]

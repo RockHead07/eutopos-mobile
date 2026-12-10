@@ -43,7 +43,7 @@ def analyze_run(run: Path, label: str | None) -> tuple[dict, list[float]]:
     for row in read_rows(run / "diag.jsonl"):
         event = row.get("event")
         t = _safe_float(row.get("t_s"))
-        if event in ("features", "correction") and t is not None:
+        if event in ("features", "correction", "feature_reset") and t is not None:
             if last_event_at is not None and t < last_event_at:
                 # t_s kembali ke nol ketika layar kamera dibuka lagi.
                 elapsed += epoch_max
@@ -53,7 +53,10 @@ def analyze_run(run: Path, label: str | None) -> tuple[dict, list[float]]:
             last_event_at = t
         if t is not None:
             epoch_max = max(epoch_max, t)
-        if event == "features" and t is not None:
+        if event == "feature_reset":
+            times.clear()
+            history.clear()
+        elif event == "features" and t is not None:
             count = _safe_float(row.get("points_p50"))
             ratio = _safe_float(row.get("below_floor_ratio"))
             frames = _safe_int(row.get("frames")) or 0

@@ -362,7 +362,7 @@ namespace Eutopos.Capture
             lastThermal = ThermalStatus();
             lastThermalHeadroom = QueryThermalHeadroom(cameraOpenedAt);
             lastFrameMs = 0f;
-            EnsurePerfLog();
+            WriteDiagnostic(CapturePerf.FeatureResetLine(0));
             tracking = false;
             autoPaused = false;
             trackingGate.ResetStability();
@@ -1224,6 +1224,7 @@ namespace Eutopos.Capture
                 revision++;
                 continuity.Suspend();
                 ResetPerfWindow();
+                WriteDiagnostic(CapturePerf.FeatureResetLine(Time.realtimeSinceStartupAsDouble - cameraOpenedAt));
                 WriteAnchoredSnapshot();
                 perfLog?.FlushBlocking();
                 tracking = false;
