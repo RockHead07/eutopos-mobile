@@ -150,5 +150,74 @@ namespace Eutopos.Core.Tests
                 if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
             }
         }
+
+        [Test]
+        public void CorrectionLine_HasEventAndFields()
+        {
+            string raw = CapturePerf.CorrectionLine(
+                seconds: 151.25,
+                jumpM: 1.42f,
+                yawDeg: 8.5f,
+                photos: 140,
+                segment: 1,
+                thermal: 2);
+            TestContext.Out.WriteLine("EXAMPLE_CORRECTION=" + raw);
+            var json = JObject.Parse(raw);
+            Assert.That(json.Value<string>("event"), Is.EqualTo("correction"));
+            Assert.That(json.Properties().Select(p => p.Name), Is.EquivalentTo(new[]
+            {
+                "event", "t_s", "jump_m", "yaw_deg", "photos", "segment", "thermal"
+            }));
+            Assert.That(json.Value<double>("t_s"), Is.EqualTo(151.25));
+            Assert.That(json.Value<float>("jump_m"), Is.EqualTo(1.42f).Within(1e-4f));
+            Assert.That(json.Value<float>("yaw_deg"), Is.EqualTo(8.5f).Within(1e-4f));
+            Assert.That(json.Value<int>("photos"), Is.EqualTo(140));
+            Assert.That(json.Value<int>("segment"), Is.EqualTo(1));
+            Assert.That(json.Value<int>("thermal"), Is.EqualTo(2));
+        }
+
+        [Test]
+        public void AnchorsLine_HasEventAndFields()
+        {
+            string raw = CapturePerf.AnchorsLine(
+                seconds: 152.0,
+                count: 12,
+                tracking: 11,
+                dispMedianM: 0.42f,
+                dispMaxM: 0.95f,
+                dispMaxDeg: 4.1f);
+            TestContext.Out.WriteLine("EXAMPLE_ANCHORS=" + raw);
+            var json = JObject.Parse(raw);
+            Assert.That(json.Value<string>("event"), Is.EqualTo("anchors"));
+            Assert.That(json.Properties().Select(p => p.Name), Is.EquivalentTo(new[]
+            {
+                "event", "t_s", "count", "tracking", "disp_median_m", "disp_max_m", "disp_max_deg"
+            }));
+            Assert.That(json.Value<double>("t_s"), Is.EqualTo(152.0));
+            Assert.That(json.Value<int>("count"), Is.EqualTo(12));
+            Assert.That(json.Value<int>("tracking"), Is.EqualTo(11));
+            Assert.That(json.Value<float>("disp_median_m"), Is.EqualTo(0.42f).Within(1e-4f));
+            Assert.That(json.Value<float>("disp_max_m"), Is.EqualTo(0.95f).Within(1e-4f));
+            Assert.That(json.Value<float>("disp_max_deg"), Is.EqualTo(4.1f).Within(1e-4f));
+        }
+
+        [Test]
+        public void AnchorUpdateLine_HasEventAndFields()
+        {
+            string raw = CapturePerf.AnchorUpdateLine(
+                seconds: 151.3,
+                moved: 6,
+                maxM: 0.88f);
+            TestContext.Out.WriteLine("EXAMPLE_ANCHOR_UPDATE=" + raw);
+            var json = JObject.Parse(raw);
+            Assert.That(json.Value<string>("event"), Is.EqualTo("anchor_update"));
+            Assert.That(json.Properties().Select(p => p.Name), Is.EquivalentTo(new[]
+            {
+                "event", "t_s", "moved", "max_m"
+            }));
+            Assert.That(json.Value<double>("t_s"), Is.EqualTo(151.3));
+            Assert.That(json.Value<int>("moved"), Is.EqualTo(6));
+            Assert.That(json.Value<float>("max_m"), Is.EqualTo(0.88f).Within(1e-4f));
+        }
     }
 }

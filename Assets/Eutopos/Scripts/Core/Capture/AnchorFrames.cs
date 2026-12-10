@@ -69,6 +69,22 @@ namespace Eutopos.Core.Capture
             return (meters, degrees);
         }
 
+        public static float YawDifferenceDeg(Quaternion before, Quaternion after)
+        {
+            Vector3 f0 = Vector3.Transform(Vector3.UnitZ, NormalizeOrIdentity(before));
+            Vector3 f1 = Vector3.Transform(Vector3.UnitZ, NormalizeOrIdentity(after));
+            float h0Sq = f0.X * f0.X + f0.Z * f0.Z;
+            float h1Sq = f1.X * f1.X + f1.Z * f1.Z;
+            if (h0Sq < 1e-6f || h1Sq < 1e-6f)
+                return Displacement((Vector3.Zero, before), (Vector3.Zero, after)).Degrees;
+
+            double a0 = Math.Atan2(f0.X, f0.Z);
+            double a1 = Math.Atan2(f1.X, f1.Z);
+            double deg = Math.Abs(a1 - a0) * (180.0 / Math.PI) % 360.0;
+            if (deg > 180.0) deg = 360.0 - deg;
+            return (float)deg;
+        }
+
         public static string AnchoredLine(
             FrameRecord record,
             Vector3 resolvedPosition,

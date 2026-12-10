@@ -80,5 +80,13 @@ namespace Eutopos.Core.Tests
             Assert.That(disp.Meters, Is.EqualTo(5f).Within(1e-4f));
             Assert.That(disp.Degrees, Is.EqualTo(90f).Within(0.01f));
         }
+
+        [Test]
+        public void YawDifferenceDeg_WrapsAround180AndIgnoresSmallPitch()
+        {
+            var qA = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 170f * (float)(Math.PI / 180.0));
+            var qB = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -170f * (float)(Math.PI / 180.0));
+            Assert.That(AnchorFrames.YawDifferenceDeg(qA, qB), Is.EqualTo(20f).Within(0.05f));
+        }
     }
 }

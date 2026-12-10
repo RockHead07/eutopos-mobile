@@ -65,6 +65,9 @@ namespace Eutopos.Capture
 #endif
         long lastCameraTimestampNs;
         bool hasLastCameraTimestamp;
+        bool hasPrevTrackedPose;
+        NVector prevTrackedPos;
+        NQuaternion prevTrackedRot;
         string workspace, configError, appToken;
         VpsConfig config;
         ScreenView screen;
@@ -112,7 +115,8 @@ namespace Eutopos.Capture
                 : (cameraManager != null ? cameraManager.GetComponentInParent<XROrigin>()?.gameObject : null);
             anchorTracker.Initialize(xrOrigin, WriteDiagnostic,
                 () => Math.Max(0.0, Time.realtimeSinceStartupAsDouble - cameraOpenedAt),
-                RebuildFrustums);
+                RebuildFrustums,
+                (tS, moved, maxM) => WriteDiagnostic(CapturePerf.AnchorUpdateLine(tS, moved, maxM)));
             if (string.IsNullOrWhiteSpace(appToken)) ShowSettings(ShowHome);
             else ShowHome();
         }
@@ -335,6 +339,7 @@ namespace Eutopos.Capture
             pointDisplay = false;
             points.Clear();
             anchorTracker?.ClearSession();
+            hasPrevTrackedPose = false;
             notice = null;
             noticeIsWarning = true;
             freeBytes = AvailableStorage();
@@ -354,6 +359,7 @@ namespace Eutopos.Capture
             lastFrameMs = 0f;
             EnsurePerfLog();
             tracking = false;
+            hasPrevTrackedPose = false;
             autoPaused = false;
             trackingGate.ResetStability();
             cameraUi = ui.CameraPage(
@@ -469,7 +475,7 @@ namespace Eutopos.Capture
                 freeBytes = AvailableStorage();
                 nextStorage = now + 1;
             }
-            ObservePose(ToNum(arCamera.transform.position), now,
+            ObservePose(ToNum(arCamera.transform.position), ToNum(arCamera.transform.rotation), now,
                 arSession.subsystem?.trackingState == TrackingState.Tracking);
             SamplePerformance(now);
             anchorTracker?.Tick(now);
@@ -518,15 +524,26 @@ namespace Eutopos.Capture
                 previousRotation: last?.Rotation ?? NQuaternion.Identity);
         }
 
-        void ObservePose(NVector position, double now, bool isTracking)
+        void ObservePose(NVector position, NQuaternion rotation, double now, bool isTracking)
         {
+            bool hadPrevPose = hasPrevTrackedPose;
+            NVector beforePos = prevTrackedPos;
+            NQuaternion beforeRot = prevTrackedRot;
+
             bool trackingChanged = tracking != isTracking;
             tracking = isTracking;
             continuity.Observe(position, now, tracking);
             bool segmentChanged = overlay.Current != CurrentSegment;
             bool epochChanged = overlay.Observe(CurrentSegment, continuity.FrameEpoch);
             bool eventDetected = continuity.Event != null;
-            if (continuity.Event == "tracking_lost")
+            if (continuity.Event == "position_jump")
+            {
+                float jumpM = hadPrevPose ? NVector.Distance(beforePos, position) : 0f;
+                float yawDeg = hadPrevPose ? AnchorFrames.YawDifferenceDeg(beforeRot, rotation) : 0f;
+                WriteDiagnostic(CapturePerf.CorrectionLine(now - cameraOpenedAt, jumpM, yawDeg,
+                    TotalPhotos(), CurrentSegment, lastThermal));
+            }
+            else if (continuity.Event == "tracking_lost")
             {
                 try { session.RecordTrackingLoss(); }
                 catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
@@ -535,6 +552,16 @@ namespace Eutopos.Capture
                 }
                 WriteDiagnostic(CapturePerf.TrackingLossLine(now - cameraOpenedAt,
                     ARSession.notTrackingReason.ToString(), TotalPhotos(), lastThermal, lastFrameMs));
+            }
+            if (isTracking)
+            {
+                prevTrackedPos = position;
+                prevTrackedRot = rotation;
+                hasPrevTrackedPose = true;
+            }
+            else
+            {
+                hasPrevTrackedPose = false;
             }
             trackingGate.Observe(now, tracking, eventDetected);
             if (!trackingGate.CanCapture) StopShot();
@@ -577,17 +604,17 @@ namespace Eutopos.Capture
             taking = true;
             shotTimeout = Time.realtimeSinceStartupAsDouble + 2;
             frameCapture.Request((frame, error) => ReceivePhoto(current, role, frame, error, manual),
-                frame => CheckShotPose(ToNum(frame.CamPosU)));
+                frame => CheckShotPose(ToNum(frame.CamPosU), ToNum(frame.CamRotU)));
             UpdateHud();
         }
 
-        bool CheckShotPose(NVector position)
+        bool CheckShotPose(NVector position, NQuaternion rotation)
         {
             double now = Time.realtimeSinceStartupAsDouble;
             bool isTracking = arSession.subsystem?.trackingState == TrackingState.Tracking;
             // Callback kamera dapat tiba sebelum Update melihat posisi baru.
             if (isTracking && !continuity.WouldJump(position, now)) return true;
-            ObservePose(position, now, isTracking);
+            ObservePose(position, rotation, now, isTracking);
             return false;
         }
 
@@ -608,7 +635,7 @@ namespace Eutopos.Capture
             }
             long callbackStart = Stopwatch.GetTimestamp();
             var position = ToNum(frame.CamPosU);
-            if (!CheckShotPose(ToNum(arCamera.transform.position))) return;
+            if (!CheckShotPose(ToNum(arCamera.transform.position), ToNum(arCamera.transform.rotation))) return;
             if (role == TestRole)
             {
                 var decision = CapturePolicy.TestShot(true, continuity.Speed, position,
@@ -855,6 +882,12 @@ namespace Eutopos.Capture
                 WriteDiagnostic(CapturePerf.WindowLine(now - cameraOpenedAt, TotalPhotos(),
                     CurrentSegment, tracking, session.TrackingLosses, window, lastThermal, headroom,
                     Profiler.GetMonoUsedSizeLong(), Profiler.GetMonoHeapSizeLong(), GC.CollectionCount(0)));
+            }
+            if (anchorTracker != null)
+            {
+                var snap = anchorTracker.SnapshotMetrics();
+                WriteDiagnostic(CapturePerf.AnchorsLine(now - cameraOpenedAt, snap.Count, snap.Tracking,
+                    snap.DispMedianM, snap.DispMaxM, snap.DispMaxDeg));
             }
             perfLog?.FlushAsync();
         }

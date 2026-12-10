@@ -119,6 +119,39 @@ namespace Eutopos.Core.Capture
                 ["last_frame_ms"] = lastFrameMs,
             }.ToString(Formatting.None);
 
+        public static string CorrectionLine(double seconds, float jumpM, float yawDeg, int photos, int segment, int thermal) =>
+            new JObject
+            {
+                ["event"] = "correction",
+                ["t_s"] = seconds,
+                ["jump_m"] = jumpM,
+                ["yaw_deg"] = yawDeg,
+                ["photos"] = photos,
+                ["segment"] = segment,
+                ["thermal"] = thermal,
+            }.ToString(Formatting.None);
+
+        public static string AnchorsLine(double seconds, int count, int tracking, float dispMedianM, float dispMaxM, float dispMaxDeg) =>
+            new JObject
+            {
+                ["event"] = "anchors",
+                ["t_s"] = seconds,
+                ["count"] = count,
+                ["tracking"] = tracking,
+                ["disp_median_m"] = dispMedianM,
+                ["disp_max_m"] = dispMaxM,
+                ["disp_max_deg"] = dispMaxDeg,
+            }.ToString(Formatting.None);
+
+        public static string AnchorUpdateLine(double seconds, int moved, float maxM) =>
+            new JObject
+            {
+                ["event"] = "anchor_update",
+                ["t_s"] = seconds,
+                ["moved"] = moved,
+                ["max_m"] = maxM,
+            }.ToString(Formatting.None);
+
         public static string ShotLine(int shot, double convert, double rotate, double encode, double save, double main) =>
             new JObject
             {
