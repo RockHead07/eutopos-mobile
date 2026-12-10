@@ -53,6 +53,8 @@ namespace Eutopos.Capture
         int pendingCreations;
         bool capLogged;
         bool overlayDirty;
+        bool hasSessionAttachments;
+        bool destroyed;
         double nextOverlayRebuild;
 
         public void Initialize(
@@ -73,15 +75,11 @@ namespace Eutopos.Capture
             anchorManager.trackablesChanged.AddListener(OnAnchorsChanged);
         }
 
-        public void SetAnchorMoveCallback(Action<double, int, float> callback)
-        {
-            onAnchorMovedStep = callback;
-        }
-
         // Hubungkan foto peta ke anchor terdekat atau buat anchor baru tanpa menunggu hasil async.
         public void AttachMapPhoto(FrameRecord record)
         {
             if (record == null || string.IsNullOrEmpty(record.File)) return;
+            hasSessionAttachments = true;
             activeMapFiles.Add(record.File);
 
             CollectCandidates();
@@ -181,8 +179,20 @@ namespace Eutopos.Capture
         // Tulis berkas frames-anchored.jsonl sejajar session.json secara atomik dan non-fatal.
         public void WriteAnchoredFile(string sessionDir, IReadOnlyList<FrameRecord> mapRecords)
         {
-            if (string.IsNullOrEmpty(sessionDir) || mapRecords == null || mapRecords.Count == 0) return;
+            if (destroyed || string.IsNullOrEmpty(sessionDir) || mapRecords == null) return;
             string path = Path.Combine(sessionDir, "frames-anchored.jsonl");
+            // Jangan timpa berkas yang sudah ada bila tracker belum menempelkan foto di sesi aktif (mis. Resume lalu Exit).
+            if (!hasSessionAttachments && File.Exists(path)) return;
+            if (mapRecords.Count == 0)
+            {
+                if (hasSessionAttachments && File.Exists(path))
+                {
+                    try { File.Delete(path); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+                return;
+            }
             string tempPath = path + ".tmp";
             try
             {
@@ -222,6 +232,7 @@ namespace Eutopos.Capture
             pendingCreations = 0;
             capLogged = false;
             overlayDirty = false;
+            hasSessionAttachments = false;
             nextOverlayRebuild = 0;
 
             foreach (var item in anchors.Values)
@@ -300,6 +311,18 @@ namespace Eutopos.Capture
             bool anyUpdated = false;
             int moved = 0;
             float maxMoveM = 0f;
+
+            foreach (var added in args.added)
+            {
+                if (added == null) continue;
+                string id = added.trackableId.ToString();
+                if (!anchors.TryGetValue(id, out var tracked)) continue;
+                tracked.TrackingState = added.trackingState;
+                var nowPose = (Position: ToNum(added.transform.position), Rotation: ToNum(added.transform.rotation));
+                tracked.PreviousPose = nowPose;
+                tracked.CurrentPose = nowPose;
+                anyUpdated = true;
+            }
 
             foreach (var updated in args.updated)
             {
@@ -389,6 +412,7 @@ namespace Eutopos.Capture
 
         void OnDestroy()
         {
+            destroyed = true;
             if (anchorManager != null)
                 anchorManager.trackablesChanged.RemoveListener(OnAnchorsChanged);
             ClearSession();

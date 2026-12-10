@@ -174,7 +174,10 @@ def _write_diag(
                 }
             )
         )
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # Urutkan secara kronologis berdasarkan t_s agar meniru urutan antrean PerfLogWriter nyata.
+    header = lines[:1]
+    body = sorted(lines[1:], key=lambda raw: float(json.loads(raw).get("t_s", 0.0)))
+    path.write_text("\n".join(header + body) + "\n", encoding="utf-8")
 
 
 def test_go_verdict_when_m1_m2_m3_pass(tmp_path: Path) -> None:
@@ -382,3 +385,55 @@ def test_cli_writes_json_and_prints_text_summary(tmp_path: Path) -> None:
     assert "Putusan: GO" in proc.stdout
     data = json.loads(out_json.read_text(encoding="utf-8"))
     assert data["verdict"] == "GO"
+
+
+def test_missing_anchored_file_raises_file_not_found(tmp_path: Path) -> None:
+    session_dir = tmp_path / "a1-missing"
+    _write_hall_session(session_dir, raw_return_offset_x=1.0, anchored_return_offset_x=0.2)
+    (session_dir / "frames-anchored.jsonl").unlink()
+    a1_diag = tmp_path / "a1-diag.jsonl"
+    _write_diag(a1_diag, stalls=2, corrections=[(60.0, 1.0)], anchors_series=[(59.5, 0.02), (61.0, 0.5)])
+
+    with pytest.raises(FileNotFoundError):
+        anchor_analyze.analyze_spike(session_dir=session_dir, diag_path=a1_diag)
+
+
+def test_missing_a0_baseline_returns_inconclusive_not_nogo(tmp_path: Path) -> None:
+    session_dir = tmp_path / "a1-no-a0"
+    _write_hall_session(session_dir, raw_return_offset_x=1.0, anchored_return_offset_x=0.2)
+    a1_diag = tmp_path / "a1-diag.jsonl"
+    _write_diag(a1_diag, stalls=2, corrections=[(60.0, 1.0)], anchors_series=[(59.5, 0.02), (61.0, 0.5)])
+
+    result = anchor_analyze.analyze_spike(session_dir=session_dir, diag_path=a1_diag)
+
+    assert result["m1"]["passed"] is True
+    assert result["m2"]["status"] == "pass"
+    assert result["m3"]["status"] == "no_baseline"
+    assert result["verdict"] == "TIDAK-MEYAKINKAN"
+
+
+def test_monotonic_offset_on_ts_reset_preserves_m1_and_duration(tmp_path: Path) -> None:
+    session_dir = tmp_path / "a1-reset"
+    _write_hall_session(session_dir, raw_return_offset_x=1.0, anchored_return_offset_x=0.2)
+    a1_diag = tmp_path / "a1-diag.jsonl"
+    # Segmen 1 (Record): 0..60 s dengan koreksi di t=5.0 s (anchor tidak bergerak -> M1 gagal).
+    # Segmen 2 (Test setelah Done): t_s reset ke 1..60 s dengan disp_max_m tinggi 0.9 m.
+    # Tanpa offset monotonik, t_s=5.0 di segmen 2 akan salah masuk jendela M1 segmen 1.
+    lines = [
+        json.dumps({"event": "anchors", "t_s": 4.5, "count": 2, "tracking": 2, "disp_median_m": 0.01, "disp_max_m": 0.01, "disp_max_deg": 0.1}),
+        json.dumps({"event": "correction", "t_s": 5.0, "jump_m": 1.0, "yaw_deg": 2.0, "photos": 10, "segment": 1, "thermal": 1}),
+        json.dumps({"event": "anchors", "t_s": 6.0, "count": 2, "tracking": 2, "disp_median_m": 0.02, "disp_max_m": 0.02, "disp_max_deg": 0.2}),
+        json.dumps({"t_s": 60.0, "photos": 30, "segment": 1, "tracking": True, "losses": 0, "frame_ms_p50": 33.0, "frame_ms_p95": 35.0, "frame_ms_max": 36.0, "thermal": 1}),
+        json.dumps({"event": "anchors", "t_s": 5.5, "count": 2, "tracking": 2, "disp_median_m": 0.9, "disp_max_m": 0.9, "disp_max_deg": 5.0}),
+        json.dumps({"t_s": 60.0, "photos": 35, "segment": 1, "tracking": True, "losses": 0, "frame_ms_p50": 33.0, "frame_ms_p95": 35.0, "frame_ms_max": 36.0, "thermal": 1}),
+    ]
+    a1_diag.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    a0_diag = tmp_path / "a0-diag.jsonl"
+    _write_diag(a0_diag, duration_s=120.0, stalls=2)
+
+    result = anchor_analyze.analyze_spike(session_dir=session_dir, diag_path=a1_diag, a0_diag_path=a0_diag)
+
+    assert result["m3"]["spike"]["duration_s"] == pytest.approx(120.0, abs=0.1)
+    assert result["m1"]["passed"] is False
+    assert result["verdict"] == "NO-GO"
+

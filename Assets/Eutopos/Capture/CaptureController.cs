@@ -359,7 +359,6 @@ namespace Eutopos.Capture
             lastFrameMs = 0f;
             EnsurePerfLog();
             tracking = false;
-            hasPrevTrackedPose = false;
             autoPaused = false;
             trackingGate.ResetStability();
             cameraUi = ui.CameraPage(
@@ -559,7 +558,7 @@ namespace Eutopos.Capture
                 prevTrackedRot = rotation;
                 hasPrevTrackedPose = true;
             }
-            else
+            else if (continuity.Event == "tracking_lost")
             {
                 hasPrevTrackedPose = false;
             }
@@ -655,12 +654,12 @@ namespace Eutopos.Capture
                     TimestampNs = frame.TimestampNs, Position = position, Rotation = ToNum(frame.CamRotU),
                     Tracking = "Tracking", K = frame.K, Segment = CurrentSegment,
                 });
+                double saveMs = CapturePerf.ElapsedMs(saveStart);
                 if (role == MapRole)
                 {
                     var mapRecords = session.Records(MapRole);
                     if (mapRecords.Count > 0) anchorTracker?.AttachMapPhoto(mapRecords[mapRecords.Count - 1]);
                 }
-                double saveMs = CapturePerf.ElapsedMs(saveStart);
                 freeBytes = Math.Max(0, freeBytes - frame.Jpeg.LongLength);
                 RebuildFrustums();
                 cameraUi?.TriggerCaptureFeedback();
@@ -857,7 +856,8 @@ namespace Eutopos.Capture
             }
 
             if (now < nextDiagnostic) return;
-            nextDiagnostic = now + 1;
+            // Jaga irama 1 detik tanpa drift frame_dt agar jendela M1 [-1 s, +3 s] tidak bolong.
+            nextDiagnostic = (now - nextDiagnostic < 1.0) ? nextDiagnostic + 1.0 : now + 1.0;
 
             var gaps = CapturePerf.CameraGaps(cameraTimestampsNs, 50.0);
             var window = new FrameWindow

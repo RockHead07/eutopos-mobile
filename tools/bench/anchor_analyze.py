@@ -97,11 +97,19 @@ def _parse_diag(diag_path: Path, session_path: Path | None = None) -> dict[str, 
     all_ts: list[float] = []
     max_window_losses = 0
     first_thermal3_s: float | None = None
+    t_offset = 0.0
+    last_raw_ts: float | None = None
 
     for item in rows:
         event = item.get("event")
-        ts = _safe_float(item.get("t_s"))
-        if ts is not None:
+        raw_ts = _safe_float(item.get("t_s"))
+        ts: float | None = None
+        if raw_ts is not None:
+            # Deteksi reset garis waktu (mis. masuk tahap Test atau buka ulang sesi).
+            if last_raw_ts is not None and (last_raw_ts - raw_ts) > 5.0:
+                t_offset += last_raw_ts
+            last_raw_ts = raw_ts
+            ts = t_offset + raw_ts
             all_ts.append(ts)
         therm = _safe_int(item.get("thermal"))
         if therm is not None and therm >= 3 and ts is not None:
@@ -220,8 +228,12 @@ def _horiz_dist(a: list[float], b: list[float]) -> float:
 
 
 def _evaluate_m2(raw_path: Path, anchored_path: Path) -> dict[str, Any]:
+    if not raw_path.is_file():
+        raise FileNotFoundError(f"Berkas pose mentah tidak ditemukan: {raw_path}")
+    if not anchored_path.is_file():
+        raise FileNotFoundError(f"Berkas pose teranchor tidak ditemukan: {anchored_path}")
     raw_rows = _read_jsonl(raw_path)
-    anc_rows = _read_jsonl(anchored_path) if anchored_path.is_file() else []
+    anc_rows = _read_jsonl(anchored_path)
     anc_by_file = {r.get("file"): r for r in anc_rows if isinstance(r.get("file"), str)}
 
     raw_positions: list[list[float]] = []
@@ -378,6 +390,8 @@ def analyze_spike(
     m3 = _evaluate_m3(spike_diag, a0_diag, spike_sampler, a0_sampler)
 
     if (not m1["has_corrections"]) or (m2["status"] == "inconclusive"):
+        verdict = "TIDAK-MEYAKINKAN"
+    elif m1["passed"] is True and m2["status"] == "pass" and m3["passed"] is None:
         verdict = "TIDAK-MEYAKINKAN"
     elif m1["passed"] is True and m2["status"] == "pass" and m3["passed"] is True:
         verdict = "GO"

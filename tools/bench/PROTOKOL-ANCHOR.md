@@ -15,7 +15,7 @@ Panduan singkat untuk Bagus menjalankan 3 run di HP TECNO KL7 untuk menguji apak
   - HP **tidak dicas**;
   - **casing dilepas**.
 - **Folder simpan data di laptop:** buat folder `D:\riset-multilantai\anchor-runs\`.
-- **Sesi uji tidak perlu diunggah.** Cukup tekan **Exit** (Save Draft & Exit) atau **Done** setelah kembali ke titik awal.
+- **Sesi uji tidak perlu diunggah.** Cukup tekan **Exit** (Save Draft & Exit) setelah kembali ke titik awal (jangan tekan **Done**, karena Done berpindah ke tahap foto uji dan mereset penghitung waktu diagnostik).
 
 ## Kedua APK
 
@@ -95,7 +95,7 @@ Jalur data aplikasi di HP Android:
    New-Item -ItemType Directory -Force -Path D:\riset-multilantai\anchor-runs\a1\peta | Out-Null
    powershell -ExecutionPolicy Bypass -File tools/bench/sampler.ps1 -Out D:\riset-multilantai\anchor-runs\a1-sampler.csv -IntervalS 2
    ```
-3. Jalankan rute hall 15 m pergi-pulang yang sama (mode Auto, **tetap memotret setelah pesan segmen muncul** sampai titik awal), lalu tekan **Exit** (Save Draft & Exit) atau **Done**.
+3. Jalankan rute hall 15 m pergi-pulang yang sama (mode Auto, **tetap memotret setelah pesan segmen muncul** sampai titik awal), lalu tekan **Exit** (Save Draft & Exit).
 4. Hentikan sampler (`Ctrl+C`), lalu tarik semua berkas A1 (termasuk `frames-anchored.jsonl`):
    ```powershell
    adb shell ls -t /sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture/
@@ -114,7 +114,7 @@ Jalur data aplikasi di HP Android:
    New-Item -ItemType Directory -Force -Path D:\riset-multilantai\anchor-runs\a2\peta | Out-Null
    powershell -ExecutionPolicy Bypass -File tools/bench/sampler.ps1 -Out D:\riset-multilantai\anchor-runs\a2-sampler.csv -IntervalS 2
    ```
-3. Jalankan rute hall 15 m pergi-pulang yang sama (mode Auto, tetap memotret setelah pesan segmen muncul), lalu tekan **Exit** atau **Done**.
+3. Jalankan rute hall 15 m pergi-pulang yang sama (mode Auto, tetap memotret setelah pesan segmen muncul), lalu tekan **Exit** (Save Draft & Exit).
 4. Hentikan sampler (`Ctrl+C`), lalu tarik semua berkas A2:
    ```powershell
    adb shell ls -t /sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture/
