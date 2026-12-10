@@ -270,61 +270,86 @@ def analyze_run(
     }
 
 
+def _diag_rate(run: dict[str, Any] | None) -> float | None:
+    if run is None:
+        return None
+    if run.get("stall_source") == "sampler_sf":
+        return None
+    return run.get("stalls_per_min")
+
+
 def evaluate_decisions(runs: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Evaluasi aturan keputusan terkunci dari rencana 2026-12-10-uji-ketahanan-capture.md."""
+    """Evaluasi aturan keputusan terkunci dari rencana 2026-12-10-uji-ketahanan-capture.md.
+
+    Regresi (R1 vs R2) dan pemicu panas (R6 vs R2) wajib memakai sumber ukur yang sama,
+    yaitu sampler laptop (SurfaceFlinger) `sampler_stalls_per_min`, karena APK-FASE1 tidak
+    memiliki diagnostik in-app. Aturan saklar (R3/R4/R5 vs R2) memakai diagnostik in-app
+    (kedua sisi APK-HEAD) sekaligus melaporkan angka sampler secara berdampingan.
+    """
     r1 = runs.get("R1")
     r2 = runs.get("R2")
     r6 = runs.get("R6")
 
-    # Regresi terbukti: R1 <= 1/3 macet/menit R2 dan tracking putus R1 <= R2 (dingin).
-    # Jika R1 hanya punya sampler SurfaceFlinger dan R2 juga punya sampler SurfaceFlinger,
-    # pakai metrik yang sama agar perbandingan adil.
+    r1_sampler = r1.get("sampler_stalls_per_min") if r1 is not None else None
+    r2_sampler = r2.get("sampler_stalls_per_min") if r2 is not None else None
+    r6_sampler = r6.get("sampler_stalls_per_min") if r6 is not None else None
+    r2_diag = _diag_rate(r2)
+    r6_diag = _diag_rate(r6)
+
+    # Regresi terbukti: R1 <= 1/3 macet/menit R2 (sama-sama dari sampler) dan tracking putus R1 <= R2.
     regression_proven = False
-    regression_metric = "stalls_per_min"
     if r1 is not None and r2 is not None:
-        if (
-            r1.get("stall_source") == "sampler_sf"
-            and r1.get("sampler_stalls_per_min") is not None
-            and r2.get("sampler_stalls_per_min") is not None
-        ):
-            r1_rate = r1["sampler_stalls_per_min"]
-            r2_rate = r2["sampler_stalls_per_min"]
-            regression_metric = "sampler_stalls_per_min"
-        else:
-            r1_rate = r1.get("stalls_per_min")
-            r2_rate = r2.get("stalls_per_min")
         r1_loss = r1.get("tracking_loss_count")
         r2_loss = r2.get("tracking_loss_count")
         if (
-            r1_rate is not None
-            and r2_rate is not None
-            and r2_rate > 0
+            r1_sampler is not None
+            and r2_sampler is not None
+            and r2_sampler > 0
             and r1_loss is not None
             and r2_loss is not None
         ):
-            regression_proven = (r1_rate <= (r2_rate / 3.0)) and (r1_loss <= r2_loss)
+            regression_proven = (r1_sampler <= (r2_sampler / 3.0)) and (r1_loss <= r2_loss)
 
-    # Tersangka utama: saklar (R3, R4, R5) menurunkan macet/menit >= 50% dibanding R2.
+    # Tersangka utama: saklar (R3, R4, R5) menurunkan macet/menit >= 50% dibanding R2
+    # (aturan utama memakai diagnostik in-app karena keduanya HEAD; angka sampler ikut dilaporkan).
     primary_suspects: list[str] = []
-    r2_diag_rate = r2.get("stalls_per_min") if r2 is not None else None
-    if r2_diag_rate is not None and r2_diag_rate > 0:
-        for key in ("R3", "R4", "R5"):
-            run = runs.get(key)
-            if run is None:
-                continue
-            rate = run.get("stalls_per_min")
-            if rate is not None and rate <= 0.5 * r2_diag_rate:
-                primary_suspects.append(key)
+    primary_suspects_sampler: list[str] = []
+    switch_comparison: dict[str, dict[str, Any]] = {}
+    for key in ("R3", "R4", "R5"):
+        run = runs.get(key)
+        if run is None:
+            continue
+        run_diag = _diag_rate(run)
+        run_sampler = run.get("sampler_stalls_per_min")
+        diag_reduces = bool(
+            r2_diag is not None and r2_diag > 0 and run_diag is not None and run_diag <= 0.5 * r2_diag
+        )
+        sampler_reduces = bool(
+            r2_sampler is not None
+            and r2_sampler > 0
+            and run_sampler is not None
+            and run_sampler <= 0.5 * r2_sampler
+        )
+        if diag_reduces:
+            primary_suspects.append(key)
+        if sampler_reduces:
+            primary_suspects_sampler.append(key)
+        switch_comparison[key] = {
+            "diag_stalls_per_min": run_diag,
+            "r2_diag_stalls_per_min": r2_diag,
+            "diag_reduces_50pct": diag_reduces,
+            "sampler_stalls_per_min": run_sampler,
+            "r2_sampler_stalls_per_min": r2_sampler,
+            "sampler_reduces_50pct": sampler_reduces,
+        }
 
-    # Panas sebagai pemicu: R6 >= 2x macet/menit dibanding R2 (atau R2 = 0 dan R6 > 0).
+    # Panas sebagai pemicu: R6 >= 2x macet/menit dibanding R2 (sama-sama dari sampler; atau R2 = 0 dan R6 > 0).
     heat_trigger_proven = False
-    if r6 is not None and r2_diag_rate is not None:
-        r6_rate = r6.get("stalls_per_min")
-        if r6_rate is not None:
-            heat_trigger_proven = (
-                (r2_diag_rate > 0 and r6_rate >= 2.0 * r2_diag_rate)
-                or (r2_diag_rate == 0 and r6_rate > 0)
-            )
+    if r6_sampler is not None and r2_sampler is not None:
+        heat_trigger_proven = (
+            (r2_sampler > 0 and r6_sampler >= 2.0 * r2_sampler)
+            or (r2_sampler == 0 and r6_sampler > 0)
+        )
 
     verdicts = []
     if regression_proven:
@@ -336,9 +361,19 @@ def evaluate_decisions(runs: dict[str, dict[str, Any]]) -> dict[str, Any]:
 
     return {
         "regression_proven": regression_proven,
-        "regression_metric": regression_metric,
+        "regression_metric": "sampler_stalls_per_min",
+        "regression_r1_sampler_rate": r1_sampler,
+        "regression_r2_sampler_rate": r2_sampler,
         "primary_suspects": primary_suspects,
+        "primary_suspects_metric": "diagnostics_stalls_per_min",
+        "primary_suspects_sampler": primary_suspects_sampler,
+        "switch_comparison": switch_comparison,
         "heat_trigger_proven": heat_trigger_proven,
+        "heat_trigger_metric": "sampler_stalls_per_min",
+        "heat_r2_sampler_rate": r2_sampler,
+        "heat_r6_sampler_rate": r6_sampler,
+        "heat_r2_diag_rate": r2_diag,
+        "heat_r6_diag_rate": r6_diag,
         "verdict": verdicts if verdicts else ["inconclusive"],
     }
 

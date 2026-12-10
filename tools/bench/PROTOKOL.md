@@ -38,39 +38,55 @@ Jalur data aplikasi di HP Android:
 
 Catatan urutan praktis: jalankan **R2 dulu lalu langsung R6** saat HP masih panas, baru dinginkan HP lagi untuk R3, R4, R5 (atau R1 -> dinginkan -> R2 -> langsung R6 -> dinginkan -> R3 -> dinginkan -> R4 -> dinginkan -> R5).
 
+## Aturan Wajib Sebelum Setiap Ganti APK (FASE1 <-> HEAD)
+
+Agar APK versi lebih lama tidak pernah membaca folder draf sesi yang ditulis APK versi lebih baru:
+1. Catat nama folder sesi yang sudah ada di HP **sebelum protokol dimulai** (`adb shell ls -t /sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture/`). **Jangan pernah menghapus sesi lama milik pekerjaan lain yang bukan dibuat untuk protokol ini** (jangan memakai `rm -rf capture/*`).
+2. Setiap kali selesai satu run dan sebelum mengganti APK (`adb install`):
+   - tarik dulu berkas diagnostik (`capture-diagnostics/*.jsonl` jika memakai APK-HEAD) dan `session.json` dari folder sesi uji ke `D:\riset-multilantai\bench-runs\`;
+   - hapus **hanya** folder draf sesi uji yang dibuat selama protokol ini:
+     ```powershell
+     adb shell rm -r /sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture/<NAMA_SESI_UJI>
+     ```
+
 ---
 
 ## Langkah per Run
 
 ### R1 (FASE1, dingin)
-1. Pasang APK-FASE1:
+1. Bila sebelumnya terpasang APK-HEAD dan masih ada draf sesi uji protokol, tarik dulu diagnostik + `session.json`, lalu hapus **hanya** folder draf sesi uji protokol tersebut (jangan hapus sesi non-protokol).
+2. Pasang APK-FASE1:
    ```powershell
    adb install -r -d D:\wt\capture-ketahanan\Builds\eutopos-capture-fase1.apk
    ```
-2. Pastikan HP dingin (`thermal_status = 0`), mulai sampler di laptop:
+3. Pastikan HP dingin (`thermal_status = 0`), mulai sampler di laptop:
    ```powershell
    powershell -ExecutionPolicy Bypass -File tools/bench/sampler.ps1 -Out D:\riset-multilantai\bench-runs\r1-sampler.csv -IntervalS 2
    ```
-3. Buka Eutopos Capture, mulai scan baru di rute loop 5 menit (Auto shutter).
-4. Setelah 5 menit, keluar ke Home, hentikan sampler (`Ctrl+C`), lalu tarik `session.json` sesi terbaru untuk menghitung `tracking_losses`:
+4. Buka Eutopos Capture, mulai scan baru di rute loop 5 menit (Auto shutter).
+5. Setelah 5 menit, keluar ke Home, hentikan sampler (`Ctrl+C`), lalu tarik `session.json` sesi terbaru R1 untuk menghitung `tracking_losses`, dan hapus **hanya** folder draf sesi uji R1 sebelum beralih ke APK-HEAD:
    ```powershell
    adb shell ls -t /sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture/
    adb pull /sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture/<NAMA_SESI_R1>/session.json D:\riset-multilantai\bench-runs\r1-session.json
+   adb shell rm -r /sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture/<NAMA_SESI_R1>
    ```
 
 ### R2 (HEAD, tanpa `bench.json`, dingin)
-1. Pasang APK-HEAD dan pastikan tidak ada `bench.json`:
+1. Pastikan `r1-session.json` sudah ditarik dan folder draf uji `<NAMA_SESI_R1>` sudah dihapus (tanpa menyentuh sesi non-protokol). Pasang APK-HEAD dan pastikan tidak ada `bench.json`:
    ```powershell
    adb install -r D:\wt\capture-ketahanan\Builds\eutopos-capture-head.apk
    adb shell rm -f /sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json
    ```
 2. Tunggu HP dingin (`thermal_status = 0`), mulai sampler ke `r2-sampler.csv`.
 3. Jalankan rute loop 5 menit (Auto shutter), keluar ke Home, hentikan sampler.
-4. Tarik berkas diagnostik terbaru ke `D:\riset-multilantai\bench-runs\r2-diag.jsonl`:
+4. Tarik berkas diagnostik terbaru dan `session.json` R2 ke laptop:
    ```powershell
    adb shell ls -t /sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture-diagnostics/
    adb pull /sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture-diagnostics/<BERKAS_R2>.jsonl D:\riset-multilantai\bench-runs\r2-diag.jsonl
+   adb shell ls -t /sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture/
+   adb pull /sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture/<NAMA_SESI_R2>/session.json D:\riset-multilantai\bench-runs\r2-session.json
    ```
+   Catat `<NAMA_SESI_R2>` agar nanti bisa dihapus jika suatu saat kembali ke APK-FASE1.
 
 ### R6 (HEAD, tanpa `bench.json`, PANAS langsung setelah R2)
 1. **Jangan menunggu dingin.** Pastikan `bench.json` tetap tidak ada.
@@ -109,9 +125,10 @@ Catatan urutan praktis: jalankan **R2 dulu lalu langsung R6** saat HP masih pana
    adb shell am force-stop com.rockhead07.eutopos.capture
    ```
 3. Mulai sampler ke `r5-sampler.csv`, jalankan rute loop 5 menit, hentikan sampler, dan tarik diagnostik ke `r5-diag.jsonl`.
-4. Bersihkan `bench.json` setelah selesai semua run:
+4. Bersihkan `bench.json` setelah selesai semua run, dan bila akan beralih kembali ke APK-FASE1, pastikan semua diagnostik + `session.json` R2..R6 sudah ditarik lalu hapus **hanya** folder draf sesi uji protokol (`<NAMA_SESI_R2>` sampai `<NAMA_SESI_R6>`, jangan sentuh sesi non-protokol):
    ```powershell
    adb shell rm -f /sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json
+   adb shell rm -r /sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture/<NAMA_SESI_UJI>
    ```
 
 ---
@@ -126,6 +143,6 @@ python tools/bench/analyze.py `
 ```
 
 Aturan keputusan terkunci yang dihitung otomatis oleh `analyze.py`:
-- **Regresi terbukti** bila R1 punya <= 1/3 macet per menit dibanding R2 dan tracking putus R1 <= R2 (dingin).
-- **Tersangka utama** = saklar (R3, R4, atau R5) yang menurunkan macet per menit >= 50% dibanding R2.
-- **Panas sebagai pemicu** terbukti bila R6 punya >= 2x macet per menit dibanding R2.
+- **Regresi terbukti** bila R1 punya <= 1/3 macet per menit dibanding R2 (keduanya diukur dari **sampler laptop SurfaceFlinger** yang sama) dan tracking putus R1 <= R2 (dingin).
+- **Tersangka utama** = saklar (R3, R4, atau R5) yang menurunkan macet per menit >= 50% dibanding R2 (diukur dari diagnostik in-app karena kedua sisi APK-HEAD; angka sampler juga ditampilkan berdampingan).
+- **Panas sebagai pemicu** terbukti bila R6 punya >= 2x macet per menit dibanding R2 (keduanya diukur dari **sampler laptop SurfaceFlinger** yang sama; atau R2 = 0 dan R6 > 0). Diagnostik in-app R2 dan R6 tetap dilaporkan sebagai lapisan penjelasan.
