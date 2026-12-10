@@ -1,0 +1,125 @@
+# Protokol Uji Ketahanan Lapangan (R1 sampai R6)
+
+Panduan singkat untuk Bagus menjalankan 6 run A/B di HP TECNO KL7 untuk mendiagnosis penyebab macet frame mendadak yang memutus segmen.
+
+## Persiapan Umum
+
+- **Rute:** pilih satu rute loop dalam ruangan yang sama untuk semua 6 run, durasi sekitar **5 menit**, mode **Auto shutter**.
+- **Kondisi "dingin"** (wajib untuk R1, R2, R3, R4, R5):
+  - `thermal_status` harus **0** menurut `sampler.ps1` sebelum mulai;
+  - HP **tidak dicas**;
+  - **casing dilepas**.
+- **Koneksi `adb`:** gunakan `adb` Wi-Fi (`adb tcpip 5555` lalu `adb connect <IP_HP>:5555`) atau kabel USB panjang agar `sampler.ps1` berjalan terus di laptop. Lihat `tools/bench/README.md`.
+- **Folder simpan data di laptop:** buat satu folder misalnya `D:\riset-multilantai\bench-runs\`.
+- **Sesi uji tidak perlu diunggah.** Setelah 5 menit, tekan Exit (atau tutup sesi) dan tarik berkas diagnostik dari HP lewat `adb`.
+
+## Kedua APK
+
+- **APK-FASE1:** `Builds\eutopos-capture-fase1.apk` (dari `fd6b71f`, baseline fase 1 tanpa perubahan)
+- **APK-HEAD:** `Builds\eutopos-capture-head.apk` (dari cabang `debug/capture-ketahanan`, dengan diagnostik v2 dan saklar `bench.json`)
+
+Jalur data aplikasi di HP Android:
+- `/sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json`
+- `/sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture-diagnostics/`
+- `/sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture/`
+
+---
+
+## Ringkasan 6 Run
+
+| Run | APK | `bench.json` | Kondisi |
+|---|---|---|---|
+| R1 | FASE1 | tidak berlaku | dingin |
+| R2 | HEAD | tidak ada (hapus dulu) | dingin |
+| R3 | HEAD | `{"hud_lite":true,"points_overlay":false,"frustum_overlay":false}` | dingin |
+| R4 | HEAD | `{"encode_on_main":true}` | dingin |
+| R5 | HEAD | `{"camera_max_long_side":1280}` | dingin |
+| R6 | HEAD | tidak ada (hapus dulu) | **panas (langsung setelah R2)** |
+
+Catatan urutan praktis: jalankan **R2 dulu lalu langsung R6** saat HP masih panas, baru dinginkan HP lagi untuk R3, R4, R5 (atau R1 -> dinginkan -> R2 -> langsung R6 -> dinginkan -> R3 -> dinginkan -> R4 -> dinginkan -> R5).
+
+---
+
+## Langkah per Run
+
+### R1 (FASE1, dingin)
+1. Pasang APK-FASE1:
+   ```powershell
+   adb install -r -d D:\wt\capture-ketahanan\Builds\eutopos-capture-fase1.apk
+   ```
+2. Pastikan HP dingin (`thermal_status = 0`), mulai sampler di laptop:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools/bench/sampler.ps1 -Out D:\riset-multilantai\bench-runs\r1-sampler.csv -IntervalS 2
+   ```
+3. Buka Eutopos Capture, mulai scan baru di rute loop 5 menit (Auto shutter).
+4. Setelah 5 menit, keluar ke Home, hentikan sampler (`Ctrl+C`), lalu tarik `session.json` sesi terbaru untuk menghitung `tracking_losses`:
+   ```powershell
+   adb shell ls -t /sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture/
+   adb pull /sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture/<NAMA_SESI_R1>/session.json D:\riset-multilantai\bench-runs\r1-session.json
+   ```
+
+### R2 (HEAD, tanpa `bench.json`, dingin)
+1. Pasang APK-HEAD dan pastikan tidak ada `bench.json`:
+   ```powershell
+   adb install -r D:\wt\capture-ketahanan\Builds\eutopos-capture-head.apk
+   adb shell rm -f /sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json
+   ```
+2. Tunggu HP dingin (`thermal_status = 0`), mulai sampler ke `r2-sampler.csv`.
+3. Jalankan rute loop 5 menit (Auto shutter), keluar ke Home, hentikan sampler.
+4. Tarik berkas diagnostik terbaru ke `D:\riset-multilantai\bench-runs\r2-diag.jsonl`:
+   ```powershell
+   adb shell ls -t /sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture-diagnostics/
+   adb pull /sdcard/Android/data/com.rockhead07.eutopos.capture/files/capture-diagnostics/<BERKAS_R2>.jsonl D:\riset-multilantai\bench-runs\r2-diag.jsonl
+   ```
+
+### R6 (HEAD, tanpa `bench.json`, PANAS langsung setelah R2)
+1. **Jangan menunggu dingin.** Pastikan `bench.json` tetap tidak ada.
+2. Segera mulai sampler ke `r6-sampler.csv` dan jalankan rute loop 5 menit yang sama.
+3. Setelah selesai, hentikan sampler dan tarik berkas diagnostik terbaru ke `r6-diag.jsonl`.
+
+### R3 (HEAD, `hud_lite` + tanpa overlay, dingin)
+1. Tunggu HP dingin (`thermal_status = 0`).
+2. Pasang `bench.json` lalu restart paksa aplikasi agar konfigurasi terbaca saat `Start()`:
+   ```powershell
+   adb shell 'echo "{\"hud_lite\":true,\"points_overlay\":false,\"frustum_overlay\":false}" > /sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json'
+   adb shell am force-stop com.rockhead07.eutopos.capture
+   ```
+3. Mulai sampler ke `r3-sampler.csv`, jalankan rute loop 5 menit, hentikan sampler, dan tarik diagnostik ke `r3-diag.jsonl`.
+
+### R4 (HEAD, `encode_on_main=true`, dingin)
+1. Tunggu HP dingin (`thermal_status = 0`).
+2. Pasang `bench.json` dan restart aplikasi:
+   ```powershell
+   adb shell 'echo "{\"encode_on_main\":true}" > /sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json'
+   adb shell am force-stop com.rockhead07.eutopos.capture
+   ```
+3. Mulai sampler ke `r4-sampler.csv`, jalankan rute loop 5 menit, hentikan sampler, dan tarik diagnostik ke `r4-diag.jsonl`.
+
+### R5 (HEAD, `camera_max_long_side=1280`, dingin)
+1. Tunggu HP dingin (`thermal_status = 0`).
+2. Pasang `bench.json` dan restart aplikasi:
+   ```powershell
+   adb shell 'echo "{\"camera_max_long_side\":1280}" > /sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json'
+   adb shell am force-stop com.rockhead07.eutopos.capture
+   ```
+3. Mulai sampler ke `r5-sampler.csv`, jalankan rute loop 5 menit, hentikan sampler, dan tarik diagnostik ke `r5-diag.jsonl`.
+4. Bersihkan `bench.json` setelah selesai semua run:
+   ```powershell
+   adb shell rm -f /sdcard/Android/data/com.rockhead07.eutopos.capture/files/bench.json
+   ```
+
+---
+
+## Menjalankan Analisis Setelah R1 sampai R6 Selesai
+
+```powershell
+python tools/bench/analyze.py `
+  --runs-dir D:\riset-multilantai\bench-runs `
+  --out-json D:\riset-multilantai\laporan\13-hasil\analysis.json `
+  --out-csv D:\riset-multilantai\laporan\13-hasil\summary.csv
+```
+
+Aturan keputusan terkunci yang dihitung otomatis oleh `analyze.py`:
+- **Regresi terbukti** bila R1 punya <= 1/3 macet per menit dibanding R2 dan tracking putus R1 <= R2 (dingin).
+- **Tersangka utama** = saklar (R3, R4, atau R5) yang menurunkan macet per menit >= 50% dibanding R2.
+- **Panas sebagai pemicu** terbukti bila R6 punya >= 2x macet per menit dibanding R2.
