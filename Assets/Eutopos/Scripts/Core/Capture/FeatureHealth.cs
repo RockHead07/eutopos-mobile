@@ -23,6 +23,8 @@ namespace Eutopos.Core.Capture
     {
         readonly List<(double Time, int Points, int Below, int Near)> samples = new(128);
         readonly List<int> counts = new(128);
+        int lowWindows;
+        double nextHintAt;
 
         public void AddFrame(double now, IReadOnlyList<Vector3> points, Vector3 cameraPosition)
         {
@@ -55,6 +57,20 @@ namespace Eutopos.Core.Capture
             // P50 memakai nearest rank seperti statistik frame di CapturePerf.
             return new FeatureWindow(counts.Count, counts[0], counts[(counts.Count - 1) / 2], counts[counts.Count - 1],
                 total == 0 ? 0 : (double)below / total, total == 0 ? 0 : (double)near / total);
+        }
+
+        public void ResetWindow()
+        {
+            samples.Clear();
+            lowWindows = 0;
+        }
+
+        public bool ShouldShowHint(FeatureWindow window, int minPoints, double now)
+        {
+            lowWindows = IsLow(window, minPoints) ? System.Math.Min(lowWindows + 1, 2) : 0;
+            if (lowWindows < 2 || now < nextHintAt) return false;
+            nextHintAt = now + 10;
+            return true;
         }
 
         public static bool IsLow(FeatureWindow w, int minPoints) =>

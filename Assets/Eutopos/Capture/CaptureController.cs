@@ -52,6 +52,9 @@ namespace Eutopos.Capture
         readonly List<float> gpuSamples = new List<float>(128);
         readonly List<long> cameraTimestampsNs = new List<long>(128);
         readonly FrameTiming[] frameTimings = new FrameTiming[1];
+        readonly FeatureHealth featureHealth = new FeatureHealth();
+        readonly List<NVector> featurePositions = new List<NVector>(512);
+        int? lastFeatureP50;
         PerfLogWriter perfLog;
         BenchConfig bench = BenchConfig.Default;
         double cameraOpenedAt, nextDiagnostic, nextThermalHeadroom;
@@ -109,6 +112,7 @@ namespace Eutopos.Capture
             points = Layer<PointLayer>("Titik ARCore");
             points.EnabledByConfig = bench.PointsOverlay;
             points.Initialize(pointCloudManager, geometryMaterial);
+            pointCloudManager.trackablesChanged.AddListener(OnFeaturePoints);
             anchorTracker = Layer<AnchorTracker>("Pelacak anchor");
             GameObject xrOrigin = pointCloudManager != null
                 ? (pointCloudManager.GetComponentInParent<XROrigin>()?.gameObject ?? pointCloudManager.gameObject)
@@ -142,6 +146,7 @@ namespace Eutopos.Capture
             deviceBridge?.ClearPendingVolumePress();
             deviceBridge?.SetCameraOrientation(IsCamera);
             frustums.gameObject.SetActive(false);
+            pointCloudManager.enabled = IsCamera;
             points.SetVisible(IsCamera && pointDisplay && bench.PointsOverlay);
         }
 
@@ -540,7 +545,8 @@ namespace Eutopos.Capture
                 float jumpM = hadPrevPose ? NVector.Distance(beforePos, position) : 0f;
                 float yawDeg = hadPrevPose ? AnchorFrames.YawDifferenceDeg(beforeRot, rotation) : 0f;
                 WriteDiagnostic(CapturePerf.CorrectionLine(now - cameraOpenedAt, jumpM, yawDeg,
-                    TotalPhotos(), CurrentSegment, lastThermal));
+                    TotalPhotos(), CurrentSegment, lastThermal, lastFeatureP50,
+                    hadPrevPose ? (float?)beforePos.Y : null, position.Y));
             }
             else if (continuity.Event == "tracking_lost")
             {
@@ -821,8 +827,41 @@ namespace Eutopos.Capture
             hasLastCameraTimestamp = true;
         }
 
+        void OnFeaturePoints(ARTrackablesChangedEventArgs<ARPointCloud> change)
+        {
+            if (!IsCamera || paused) return;
+            featurePositions.Clear();
+            bool hasPositions = CopyFeaturePoints(change.added);
+            hasPositions |= CopyFeaturePoints(change.updated);
+            if (hasPositions)
+                featureHealth.AddFrame(Time.realtimeSinceStartupAsDouble, featurePositions, ToNum(arCamera.transform.position));
+        }
+
+        bool CopyFeaturePoints(IReadOnlyList<ARPointCloud> clouds)
+        {
+            bool hasPositions = false;
+            for (int cloudIndex = 0; cloudIndex < clouds.Count; cloudIndex++)
+            {
+                var cloud = clouds[cloudIndex];
+                var positions = cloud.positions;
+                if (!positions.HasValue) continue;
+                hasPositions = true;
+                var samples = positions.Value;
+                var toWorld = cloud.transform.localToWorldMatrix;
+                for (int i = 0; i < samples.Length; i++)
+                {
+                    Vector3 point = toWorld.MultiplyPoint3x4(samples[i]);
+                    if (float.IsFinite(point.x) && float.IsFinite(point.y) && float.IsFinite(point.z))
+                        featurePositions.Add(ToNum(point));
+                }
+            }
+            return hasPositions;
+        }
+
         void ResetPerfWindow()
         {
+            featureHealth.ResetWindow();
+            lastFeatureP50 = null;
             frameSamples.Clear();
             cpuMainSamples.Clear();
             cpuRenderSamples.Clear();
@@ -883,6 +922,13 @@ namespace Eutopos.Capture
                     CurrentSegment, tracking, session.TrackingLosses, window, lastThermal, headroom,
                     Profiler.GetMonoUsedSizeLong(), Profiler.GetMonoHeapSizeLong(), GC.CollectionCount(0)));
             }
+            var features = featureHealth.Flush(now);
+            lastFeatureP50 = features.Frames > 0 ? (int?)features.PointsP50 : null;
+            WriteDiagnostic(CapturePerf.FeaturesLine(now - cameraOpenedAt, features, arCamera.transform.position.y,
+                tracking, ARSession.notTrackingReason.ToString(), TotalPhotos(), CurrentSegment));
+            if (featureHealth.ShouldShowHint(features, bench.FeatureHintMinPoints, now))
+                SetNotice("Few details here. Point the camera at doors, signs or the ceiling edge.", 3);
+
             if (anchorTracker != null)
             {
                 var snap = anchorTracker.SnapshotMetrics();
@@ -1197,6 +1243,7 @@ namespace Eutopos.Capture
         void OnDestroy()
         {
             if (cameraManager != null) cameraManager.frameReceived -= OnCameraFrame;
+            if (pointCloudManager != null) pointCloudManager.trackablesChanged.RemoveListener(OnFeaturePoints);
             StopShot();
             PauseTransfer();
             if (IsCamera) WriteAnchoredSnapshot();

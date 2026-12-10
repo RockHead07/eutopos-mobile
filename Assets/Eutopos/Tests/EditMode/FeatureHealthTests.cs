@@ -69,6 +69,41 @@ namespace Eutopos.Core.Tests
         }
 
         [Test]
+        public void HintRequiresConsecutiveLowWindowsAndHonorsCooldown()
+        {
+            var health = new FeatureHealth();
+            var low = new FeatureWindow(1, 2, 2, 2, 0, 0);
+
+            Assert.That(health.ShouldShowHint(default, 10, 0), Is.False);
+            Assert.That(health.ShouldShowHint(low, 10, 1), Is.False);
+            Assert.That(health.ShouldShowHint(default, 10, 2), Is.False);
+            Assert.That(health.ShouldShowHint(low, 10, 3), Is.False);
+            Assert.That(health.ShouldShowHint(low, 10, 4), Is.True);
+            Assert.That(health.ShouldShowHint(low, 10, 13.9), Is.False);
+            Assert.That(health.ShouldShowHint(low, 10, 14), Is.True);
+            Assert.That(health.ShouldShowHint(low, 0, 30), Is.False);
+            Assert.That(health.ShouldShowHint(low, 10, 31), Is.False);
+        }
+
+        [Test]
+        public void ResetWindowClearsSamplesAndStreakButKeepsHintCooldown()
+        {
+            var health = new FeatureHealth();
+            var low = new FeatureWindow(1, 3, 3, 3, 0, 0);
+            Assert.That(health.ShouldShowHint(low, 10, 1), Is.False);
+            Assert.That(health.ShouldShowHint(low, 10, 2), Is.True);
+            health.AddFrame(2, new[] { Vector3.Zero }, Vector3.Zero);
+            health.ResetWindow();
+
+            Assert.That(health.Flush(3).Frames, Is.Zero);
+            Assert.That(health.ShouldShowHint(low, 10, 3), Is.False);
+            Assert.That(health.ShouldShowHint(low, 10, 4), Is.False);
+            health.ResetWindow();
+            Assert.That(health.ShouldShowHint(low, 10, 12), Is.False);
+            Assert.That(health.ShouldShowHint(low, 10, 13), Is.True);
+        }
+
+        [Test]
         public void IsLowRequiresAnEnabledThresholdAndANonemptyWindow()
         {
             var health = new FeatureHealth();

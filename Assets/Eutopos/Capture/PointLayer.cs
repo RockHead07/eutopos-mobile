@@ -39,9 +39,7 @@ namespace Eutopos.Capture
         public void SetVisible(bool visible)
         {
             if (draw == null) return;
-            bool active = visible && EnabledByConfig;
-            draw.enabled = active;
-            manager.enabled = active;
+            draw.enabled = visible && EnabledByConfig;
         }
 
         public void Clear()

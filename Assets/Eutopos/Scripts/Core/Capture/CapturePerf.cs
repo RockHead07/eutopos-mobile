@@ -119,7 +119,27 @@ namespace Eutopos.Core.Capture
                 ["last_frame_ms"] = lastFrameMs,
             }.ToString(Formatting.None);
 
-        public static string CorrectionLine(double seconds, float jumpM, float yawDeg, int photos, int segment, int thermal) =>
+        public static string FeaturesLine(double seconds, FeatureWindow window, float cameraY, bool tracking,
+            string notTrackingReason, int photos, int segment) =>
+            new JObject
+            {
+                ["event"] = "features",
+                ["t_s"] = seconds,
+                ["frames"] = window.Frames,
+                ["points_min"] = window.PointsMin,
+                ["points_p50"] = window.PointsP50,
+                ["points_max"] = window.PointsMax,
+                ["below_floor_ratio"] = window.BelowFloorRatio,
+                ["near_ratio"] = window.NearRatio,
+                ["camera_y"] = cameraY,
+                ["tracking"] = tracking,
+                ["not_tracking_reason"] = notTrackingReason,
+                ["photos"] = photos,
+                ["segment"] = segment,
+            }.ToString(Formatting.None);
+
+        public static string CorrectionLine(double seconds, float jumpM, float yawDeg, int photos, int segment, int thermal,
+            int? pointsP50Before, float? cameraYBefore, float cameraYAfter) =>
             new JObject
             {
                 ["event"] = "correction",
@@ -129,6 +149,9 @@ namespace Eutopos.Core.Capture
                 ["photos"] = photos,
                 ["segment"] = segment,
                 ["thermal"] = thermal,
+                ["points_p50_before"] = pointsP50Before.HasValue ? (JToken)pointsP50Before.Value : JValue.CreateNull(),
+                ["camera_y_before"] = cameraYBefore.HasValue ? (JToken)cameraYBefore.Value : JValue.CreateNull(),
+                ["camera_y_after"] = cameraYAfter,
             }.ToString(Formatting.None);
 
         public static string AnchorsLine(double seconds, int count, int tracking, float dispMedianM, float dispMaxM, float dispMaxDeg) =>

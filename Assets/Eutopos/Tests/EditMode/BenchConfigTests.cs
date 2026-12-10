@@ -20,6 +20,7 @@ namespace Eutopos.Core.Tests
             Assert.That(cfg.FrustumOverlay, Is.True);
             Assert.That(cfg.EncodeOnMain, Is.False);
             Assert.That(cfg.CameraMaxLongSide, Is.EqualTo(0));
+            Assert.That(cfg.FeatureHintMinPoints, Is.Zero);
             Assert.That(cfg.LoadedFromFile, Is.False);
             Assert.That(warning, Is.Null);
         }
@@ -51,6 +52,20 @@ namespace Eutopos.Core.Tests
             Assert.That(line.Value<bool>("frustum_overlay"), Is.False);
             Assert.That(line.Value<bool>("encode_on_main"), Is.True);
             Assert.That(line.Value<int>("camera_max_long_side"), Is.EqualTo(1280));
+        }
+
+        [TestCase("{\"feature_hint_min_points\":18}", 18)]
+        [TestCase("{}", 0)]
+        [TestCase("{\"feature_hint_min_points\":-3}", 0)]
+        [TestCase("{\"hud_lite\":true,\"feature_hint_min_points\":\"18\"}", 0)]
+        [TestCase("{\"feature_hint_min_points\":1.5}", 0)]
+        [TestCase("{\"feature_hint_min_points\":999999999999999999999999}", 0)]
+        public void FeatureHintMinPointsRequiresAnInteger(string json, int expected)
+        {
+            var config = BenchConfig.Parse(json);
+            Assert.That(config.FeatureHintMinPoints, Is.EqualTo(expected));
+            Assert.That(JObject.Parse(config.DiagnosticLine()).Value<int>("feature_hint_min_points"), Is.EqualTo(expected));
+            if (json.Contains("hud_lite")) Assert.That(config.HudLite, Is.True);
         }
 
         [Test]

@@ -15,6 +15,7 @@ namespace Eutopos.Core.Capture
         public bool FrustumOverlay { get; private set; } = true;
         public bool EncodeOnMain { get; private set; }
         public int CameraMaxLongSide { get; private set; }
+        public int FeatureHintMinPoints { get; private set; }
         public bool LoadedFromFile { get; private set; }
 
         public static BenchConfig Default => new BenchConfig();
@@ -104,12 +105,18 @@ namespace Eutopos.Core.Capture
                         cfg.EncodeOnMain = encodeOnMain;
                         break;
                     case "camera_max_long_side":
-                        if (!TryReadNonNegativeInt(prop.Value, out int maxLongSide))
+                        if (!TryReadInt(prop.Value, out int maxLongSide) || maxLongSide < 0)
                         {
                             onWarning?.Invoke("bench.json has invalid camera_max_long_side; falling back to defaults.");
                             return Default;
                         }
                         cfg.CameraMaxLongSide = maxLongSide;
+                        break;
+                    case "feature_hint_min_points":
+                        if (TryReadInt(prop.Value, out int minPoints))
+                            cfg.FeatureHintMinPoints = Math.Max(0, minPoints);
+                        else
+                            onWarning?.Invoke("bench.json has invalid feature_hint_min_points; using 0.");
                         break;
                     default:
                         unknownKeys ??= new List<string>();
@@ -135,6 +142,7 @@ namespace Eutopos.Core.Capture
                 ["frustum_overlay"] = FrustumOverlay,
                 ["encode_on_main"] = EncodeOnMain,
                 ["camera_max_long_side"] = CameraMaxLongSide,
+                ["feature_hint_min_points"] = FeatureHintMinPoints,
             }.ToString(Formatting.None);
 
         static bool TryReadBool(JToken token, out bool value)
@@ -148,23 +156,12 @@ namespace Eutopos.Core.Capture
             return false;
         }
 
-        static bool TryReadNonNegativeInt(JToken token, out int value)
+        static bool TryReadInt(JToken token, out int value)
         {
-            if (token != null && token.Type == JTokenType.Integer)
-            {
-                try
-                {
-                    long raw = token.Value<long>();
-                    if (raw >= 0 && raw <= int.MaxValue)
-                    {
-                        value = (int)raw;
-                        return true;
-                    }
-                }
-                catch (OverflowException) { }
-            }
             value = 0;
-            return false;
+            return token != null && token.Type == JTokenType.Integer &&
+                int.TryParse(token.ToString(Formatting.None), System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out value);
         }
     }
 }

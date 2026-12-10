@@ -152,6 +152,42 @@ namespace Eutopos.Core.Tests
         }
 
         [Test]
+        public void FeaturesLine_HasEventAndFields()
+        {
+            var raw = CapturePerf.FeaturesLine(15.25, new FeatureWindow(30, 4, 12, 21, 0.25, 0.75),
+                1.4f, false, "InsufficientFeatures", 29, 2);
+            TestContext.Out.WriteLine("EXAMPLE_FEATURES=" + raw);
+            var json = JObject.Parse(raw);
+            Assert.That(json.Properties().Select(p => p.Name), Is.EquivalentTo(new[]
+            {
+                "event", "t_s", "frames", "points_min", "points_p50", "points_max", "below_floor_ratio",
+                "near_ratio", "camera_y", "tracking", "not_tracking_reason", "photos", "segment"
+            }));
+            Assert.That(json.Value<string>("event"), Is.EqualTo("features"));
+            Assert.That(json.Value<double>("t_s"), Is.EqualTo(15.25));
+            Assert.That(json.Value<int>("frames"), Is.EqualTo(30));
+            Assert.That(json.Value<int>("points_min"), Is.EqualTo(4));
+            Assert.That(json.Value<int>("points_p50"), Is.EqualTo(12));
+            Assert.That(json.Value<int>("points_max"), Is.EqualTo(21));
+            Assert.That(json.Value<double>("below_floor_ratio"), Is.EqualTo(0.25));
+            Assert.That(json.Value<double>("near_ratio"), Is.EqualTo(0.75));
+            Assert.That(json.Value<float>("camera_y"), Is.EqualTo(1.4f).Within(1e-4f));
+            Assert.That(json.Value<bool>("tracking"), Is.False);
+            Assert.That(json.Value<string>("not_tracking_reason"), Is.EqualTo("InsufficientFeatures"));
+            Assert.That(json.Value<int>("photos"), Is.EqualTo(29));
+            Assert.That(json.Value<int>("segment"), Is.EqualTo(2));
+        }
+
+        [Test]
+        public void CorrectionLine_NoPriorMeasurementIsNull()
+        {
+            var json = JObject.Parse(CapturePerf.CorrectionLine(1, 2, 3, 4, 5, 0, null, null, 1.2f));
+            Assert.That(json["points_p50_before"]?.Type, Is.EqualTo(JTokenType.Null));
+            Assert.That(json["camera_y_before"]?.Type, Is.EqualTo(JTokenType.Null));
+            Assert.That(json.Value<float>("camera_y_after"), Is.EqualTo(1.2f).Within(1e-4f));
+        }
+
+        [Test]
         public void CorrectionLine_HasEventAndFields()
         {
             string raw = CapturePerf.CorrectionLine(
@@ -160,13 +196,17 @@ namespace Eutopos.Core.Tests
                 yawDeg: 8.5f,
                 photos: 140,
                 segment: 1,
-                thermal: 2);
+                thermal: 2,
+                pointsP50Before: 12,
+                cameraYBefore: 1.4f,
+                cameraYAfter: 1.68f);
             TestContext.Out.WriteLine("EXAMPLE_CORRECTION=" + raw);
             var json = JObject.Parse(raw);
             Assert.That(json.Value<string>("event"), Is.EqualTo("correction"));
             Assert.That(json.Properties().Select(p => p.Name), Is.EquivalentTo(new[]
             {
-                "event", "t_s", "jump_m", "yaw_deg", "photos", "segment", "thermal"
+                "event", "t_s", "jump_m", "yaw_deg", "photos", "segment", "thermal",
+                "points_p50_before", "camera_y_before", "camera_y_after"
             }));
             Assert.That(json.Value<double>("t_s"), Is.EqualTo(151.25));
             Assert.That(json.Value<float>("jump_m"), Is.EqualTo(1.42f).Within(1e-4f));
@@ -174,6 +214,9 @@ namespace Eutopos.Core.Tests
             Assert.That(json.Value<int>("photos"), Is.EqualTo(140));
             Assert.That(json.Value<int>("segment"), Is.EqualTo(1));
             Assert.That(json.Value<int>("thermal"), Is.EqualTo(2));
+            Assert.That(json.Value<int>("points_p50_before"), Is.EqualTo(12));
+            Assert.That(json.Value<float>("camera_y_before"), Is.EqualTo(1.4f).Within(1e-4f));
+            Assert.That(json.Value<float>("camera_y_after"), Is.EqualTo(1.68f).Within(1e-4f));
         }
 
         [Test]
