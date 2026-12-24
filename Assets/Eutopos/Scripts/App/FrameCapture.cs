@@ -21,6 +21,7 @@ namespace Eutopos.App
         public UnityEngine.Quaternion CamRotU;
         public double ConvertMs, RotateMs, EncodeMs, MainMs;
         public long TimestampNs;
+        public double? ExposureS, EdgeEnergy;
         public float CapturedAtS;      // Time.realtimeSinceStartup saat frame diambil
     }
 
@@ -34,17 +35,20 @@ namespace Eutopos.App
 
         Action<CapturedFrame, string> pending;
         Func<CapturedFrame, bool> checkPose;
+        bool measureMap;
         Action<CapturedFrame, string> encoded;
         CapturedFrame encodingFrame;
         Task<(byte[] Jpeg, double RotateMs, double EncodeMs, string Error)> encoding;
         bool configured;
+        Action configureCamera;
 
         public bool IsEncoding => encoding != null;
         byte[] conversionBuffer, rotationBuffer;
 
         /// <summary>Dipanggil sekali setelah AddComponent (OnEnable berjalan sebelum field bisa diisi).</summary>
-        public void Init(ARCameraManager cameraManager, Camera arCamera)
+        public void Init(ARCameraManager cameraManager, Camera arCamera, Action configure = null)
         {
+            configureCamera = configure ?? SelectCameraConfiguration;
             CameraManager = cameraManager;
             ArCamera = arCamera;
             CameraManager.frameReceived += OnFrame;
@@ -55,10 +59,12 @@ namespace Eutopos.App
             if (CameraManager != null) CameraManager.frameReceived -= OnFrame;
         }
 
-        public void Request(Action<CapturedFrame, string> done, Func<CapturedFrame, bool> check = null)
+        public void Request(Action<CapturedFrame, string> done, Func<CapturedFrame, bool> check = null,
+            bool measureMapQuality = false)
         {
             pending = done;
             checkPose = check;
+            measureMap = measureMapQuality;
             // Hasil yang dibatalkan dibuang. Buffer tetap dimiliki encoder sampai Update.
             if (done == null) encoded = null;
         }
@@ -81,10 +87,11 @@ namespace Eutopos.App
 
         void OnFrame(ARCameraFrameEventArgs args)
         {
-            if (!configured) { configured = true; SelectCameraConfiguration(); }
+            if (!configured) { configured = true; configureCamera(); }
             if (pending == null || IsEncoding) return;
             var done = pending;
             var check = checkPose;
+            bool measure = measureMap;
             Request(null);
 
             CapturedFrame frame;
@@ -95,6 +102,11 @@ namespace Eutopos.App
                 error = ConvertFrame(args, out frame, out int w, out int h);
                 if (error == null)
                 {
+                    if (measure)
+                    {
+                        frame.ExposureS = args.exposureDuration;
+                        frame.EdgeEnergy = ManualGuidance.EdgeEnergy(conversionBuffer, w, h);
+                    }
                     if (check == null)
                     {
                         // Pemanggil sinkron (SpikeRecorder/AppController) tetap memakai encoder tanpa Texture2D.

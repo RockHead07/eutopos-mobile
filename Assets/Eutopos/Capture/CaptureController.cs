@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Eutopos.App;
 using Eutopos.Core.Capture;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.Profiling;
@@ -24,7 +25,7 @@ namespace Eutopos.Capture
         const string TokenKey = "eutopos.capture.app_token";
         const string MapRole = "peta", TestRole = "uji";
 
-        enum ScreenView { Settings, Home, Name, Record, Test, Upload, Status }
+        enum ScreenView { Settings, Home, Guide, Name, Record, Test, Upload, Status }
 
         [SerializeField] ARSession arSession;
         [SerializeField] ARCameraManager cameraManager;
@@ -52,7 +53,22 @@ namespace Eutopos.Capture
         readonly List<float> gpuSamples = new List<float>(128);
         readonly List<long> cameraTimestampsNs = new List<long>(128);
         readonly FrameTiming[] frameTimings = new FrameTiming[1];
+        MovementCoach movement;
+        string shownMovement;
+        string cameraConfigs;
+        bool configsLogged;
+        readonly ManualGuidance manualGuidance = new ManualGuidance();
         readonly FeatureHealth featureHealth = new FeatureHealth();
+        readonly CaptureDriftGuard driftGuard = new CaptureDriftGuard();
+        readonly LinkGuard linkGuard = new LinkGuard();
+        readonly SwingGuide swingGuide = new SwingGuide();
+        readonly DirectionArrow directionArrow = new DirectionArrow();
+        readonly List<GapSpan> redGapSpans = new List<GapSpan>();
+        readonly List<FrameRecord> redGapPhotos = new List<FrameRecord>();
+        TestGuide testGuide;
+        double? activeArrowTargetDeg;
+        double featureHintUntil;
+        bool takingAutoMap;
         readonly List<NVector> featurePositions = new List<NVector>(512);
         int? lastFeatureP50;
         PerfLogWriter perfLog;
@@ -99,10 +115,10 @@ namespace Eutopos.Capture
                 message => Debug.LogWarning(message));
             config = VpsConfig.Load(out configError);
             appToken = PlayerPrefs.GetString(TokenKey, "");
+            movement = new MovementCoach(bench.MovementWindowS);
             arCamera = cameraManager.GetComponent<Camera>();
             frameCapture.EncodeOnMain = bench.EncodeOnMain;
-            if (bench.CameraMaxLongSide > 0) frameCapture.MaxLongSide = bench.CameraMaxLongSide;
-            frameCapture.Init(cameraManager, arCamera);
+            frameCapture.Init(cameraManager, arCamera, ConfigureCamera);
             cameraManager.frameReceived += OnCameraFrame;
             ui = new CaptureUi(canvas, hudLite: bench.HudLite);
             deviceBridge = new CaptureDeviceBridge(CanUseVolumeShutterNow);
@@ -136,6 +152,7 @@ namespace Eutopos.Capture
         {
             revision++;
             StopShot();
+            if (IsCamera) ResetFeatureWindow(Time.realtimeSinceStartupAsDouble);
             if (IsCamera && target != ScreenView.Record && target != ScreenView.Test)
             {
                 WriteAnchoredSnapshot();
@@ -186,6 +203,7 @@ namespace Eutopos.Capture
             Switch(ScreenView.Home);
             var page = ui.Page("Eutopos Capture", "Capture and upload indoor map photos.");
             ui.Button(page, "New Map Capture", ShowName, primary: true);
+            ui.Button(page, "Capture Guide", ShowCaptureGuide);
             ui.Button(page, "Change Token", () => ShowSettings(ShowHome));
             if (message != null) ui.Label(page, message);
             try
@@ -197,6 +215,21 @@ namespace Eutopos.Capture
             {
                 ui.Label(page, "Could not read session list.");
             }
+        }
+
+        void ShowCaptureGuide()
+        {
+            Switch(ScreenView.Guide);
+            var page = ui.Page("Capture Guide", "Walk your route before you start.", ShowHome);
+            ui.Label(page, "1. Walk the perimeter", bold: true);
+            ui.Label(page, "Aim across the room. Keep doors, signs, or pillars in view across three nearby viewpoints. "
+                + "Take a few steps between views.");
+            ui.Label(page, "2. Connect turns and doorways", bold: true);
+            ui.Label(page, "Keep one fixed detail in view as you move around a corner. At doorways, include both sides when visible.");
+            ui.Label(page, "3. Cover the user's view", bold: true);
+            ui.Label(page, "For navigation, add views along the walking route in both directions. "
+                + "Use Test Photos from different positions to check the map.");
+            ui.Button(page, "New Map Capture", ShowName, primary: true);
         }
 
         void ShowSessionLinks(Transform page, string label, System.Collections.Generic.IReadOnlyList<string> paths)
@@ -344,6 +377,13 @@ namespace Eutopos.Capture
             pointDisplay = false;
             points.Clear();
             anchorTracker?.ClearSession();
+            linkGuard.Reset();
+            swingGuide.Reset();
+            directionArrow.Reset();
+            redGapSpans.Clear();
+            redGapPhotos.Clear();
+            testGuide = null;
+            activeArrowTargetDeg = null;
             hasPrevTrackedPose = false;
             notice = null;
             noticeIsWarning = true;
@@ -363,6 +403,17 @@ namespace Eutopos.Capture
             lastThermalHeadroom = QueryThermalHeadroom(cameraOpenedAt);
             lastFrameMs = 0f;
             WriteDiagnostic(CapturePerf.FeatureResetLine(0));
+            configsLogged = false;
+            if (!test) RecordCameraConfigs();
+            if (test && bench.TestGuide)
+            {
+                testGuide = new TestGuide(session.Records(MapRole));
+                testGuide.Rebuild(session.Records(TestRole));
+            }
+            else
+            {
+                testGuide = null;
+            }
             tracking = false;
             autoPaused = false;
             trackingGate.ResetStability();
@@ -384,6 +435,7 @@ namespace Eutopos.Capture
                 onResume: () =>
                 {
                     trackingGate.ConfirmResume();
+                    ResetMovement(Time.realtimeSinceStartupAsDouble);
                     if (!trackingGate.NeedsResume)
                     {
                         string segmentNotice = segmentNotices.ConsumeOnResume();
@@ -405,11 +457,13 @@ namespace Eutopos.Capture
 
         void OnShutterPressed()
         {
-            if (!IsCamera || ui.IsModalOpen || !trackingGate.CanCapture) return;
+            if (!IsCamera || ui.IsModalOpen || !trackingGate.CanCapture ||
+                CaptureHudPolicy.HoldShutter(screen == ScreenView.Test, auto, autoPaused, driftGuard.HoldAuto)) return;
             if (screen == ScreenView.Record && auto)
             {
                 // Opsi A (terkunci): Shutter saat Auto aktif = Pause / Resume Auto tanpa mengakhiri sesi
                 autoPaused = !autoPaused;
+                ResetMovement(Time.realtimeSinceStartupAsDouble);
                 UpdateHud();
                 return;
             }
@@ -440,28 +494,53 @@ namespace Eutopos.Capture
             if (taking || ui.IsModalOpen) return;
             if (screen == ScreenView.Record)
             {
-                int mapCount = session.Count(MapRole);
+                var mapRecords = session.Records(MapRole);
+                int mapCount = mapRecords.Count;
                 if (mapCount < 1) return;
-                float distanceM = CapturePolicy.DistanceM(session.Records(MapRole));
-                string msg = CaptureHudPolicy.FinishRecordDialogMessage(mapCount, distanceM, out bool softWarning);
+                float distanceM = CapturePolicy.DistanceM(mapRecords);
+                CoverageResult coverage = bench.SwingGuide ? WalkCoverage.Analyse(mapRecords, null) : null;
+                if (coverage != null)
+                    WriteDiagnostic(coverage.DiagnosticLine(Time.realtimeSinceStartupAsDouble - cameraOpenedAt));
+                string msg = CaptureHudPolicy.FinishRecordDialogMessage(mapCount, distanceM, out bool softWarning,
+                    coverage?.GapsOver12M ?? 0, coverage?.LongestGapM ?? 0);
                 ui.ShowConfirmDialog(
                     title: softWarning ? "Low map photo count" : "Continue to Test Photos?",
                     body: msg,
                     cancelLabel: "Keep Capturing",
                     confirmLabel: softWarning ? "Continue Anyway" : "Take Test Photos",
                     warningAccent: softWarning,
-                    onConfirm: FinishCamera);
+                    onConfirm: FinishCamera,
+                    onCancel: () =>
+                    {
+                        if (!bench.SwingGuide || coverage == null || coverage.Segment != CurrentSegment) return;
+                        redGapSpans.Clear();
+                        redGapPhotos.Clear();
+                        for (int i = 0; i < coverage.LongGaps.Count; i++)
+                        {
+                            var span = coverage.LongGaps[i];
+                            if (span.MidPhoto == null) continue;
+                            redGapSpans.Add(span);
+                            redGapPhotos.Add(span.MidPhoto);
+                        }
+                        if (redGapPhotos.Count > 0) RebuildFrustums();
+                    });
             }
             else if (screen == ScreenView.Test)
             {
                 int testCount = session.Count(TestRole);
                 if (testCount < CapturePolicy.MinTestPhotos) return;
+                var coverage = WalkCoverage.Analyse(session.Records(MapRole), session.Records(TestRole));
+                if (coverage != null)
+                    WriteDiagnostic(coverage.DiagnosticLine(Time.realtimeSinceStartupAsDouble - cameraOpenedAt));
+                bool guideActive = bench.TestGuide && testGuide != null && testGuide.IsActive(CurrentSegment);
+                string body = CaptureHudPolicy.FinishTestDialogMessage(session.Count(MapRole), testCount,
+                    guideActive, testGuide?.PlaceCount ?? 0, out string title, out string confirmLabel, out bool warnAccent);
                 ui.ShowConfirmDialog(
-                    title: "Start Upload?",
-                    body: CaptureHudPolicy.FinishTestDialogMessage(session.Count(MapRole), testCount),
+                    title: title,
+                    body: body,
                     cancelLabel: "Keep Capturing",
-                    confirmLabel: "Start Upload",
-                    warningAccent: false,
+                    confirmLabel: confirmLabel,
+                    warningAccent: warnAccent,
                     onConfirm: FinishCamera);
             }
         }
@@ -481,6 +560,14 @@ namespace Eutopos.Capture
             }
             ObservePose(ToNum(arCamera.transform.position), ToNum(arCamera.transform.rotation), now,
                 arSession.subsystem?.trackingState == TrackingState.Tracking);
+            if (tracking && screen == ScreenView.Record)
+            {
+                var rotation = ToNum(arCamera.transform.rotation);
+                manualGuidance.ObserveTurn(rotation, now);
+                if (!trackingGate.NeedsResume && !autoPaused && !ui.IsModalOpen)
+                    movement.Observe(ToNum(arCamera.transform.position), rotation, now, tracking, CurrentSegment);
+                else ResetMovement(now);
+            }
             SamplePerformance(now);
             anchorTracker?.Tick(now);
             if (taking && now >= shotTimeout)
@@ -492,18 +579,19 @@ namespace Eutopos.Capture
             {
                 RequestShot(manual: true);
             }
+            bool canAutoCapture = trackingGate.CanCapture && !driftGuard.BlocksShot(map: true, manual: false);
             if (CaptureHudPolicy.CanAutoTrigger(
                 isRecordStage: screen == ScreenView.Record,
                 autoMode: auto,
                 autoPaused: autoPaused,
-                canCapture: trackingGate.CanCapture,
+                canCapture: canAutoCapture,
                 taking: taking,
                 paused: paused,
                 dialogOpen: ui.IsModalOpen))
             {
                 RequestShot(manual: false);
             }
-            if (screen == ScreenView.Record && auto && !autoPaused && trackingGate.CanCapture && cameraUi != null)
+            if (screen == ScreenView.Record && auto && !autoPaused && canAutoCapture && cameraUi != null)
             {
                 cameraUi.SetAutoProgress(ComputeAutoProgress());
             }
@@ -512,6 +600,7 @@ namespace Eutopos.Capture
                 UpdateHud();
                 nextHud = now + 0.15;
             }
+            UpdateDirectionArrow();
         }
 
         float ComputeAutoProgress()
@@ -568,6 +657,9 @@ namespace Eutopos.Capture
             {
                 hasPrevTrackedPose = false;
             }
+            // Buang sampel lama saat tracking berubah atau kerangka pose berganti.
+            if (trackingChanged || segmentChanged || epochChanged) ResetFeatureWindow(now);
+            if (segmentChanged || epochChanged) ResetGuides(now);
             trackingGate.Observe(now, tracking, eventDetected);
             if (!trackingGate.CanCapture) StopShot();
             if (segmentNotices.NeedsNoticeUpdate(tracking, segmentChanged, epochChanged))
@@ -588,6 +680,7 @@ namespace Eutopos.Capture
             if (!IsCamera || taking || paused || frameCapture.IsEncoding || !trackingGate.CanCapture ||
                 (ui != null && ui.IsModalOpen)) return;
             bool test = screen == ScreenView.Test;
+            if (driftGuard.BlocksShot(!test, manual)) return;
             string role = CurrentRole;
             var photos = session.Records(role);
             var last = photos.Count > 0 ? photos[photos.Count - 1] : null;
@@ -599,7 +692,7 @@ namespace Eutopos.Capture
                 : CapturePolicy.Auto(tracking, continuity.Speed, pos, ToNum(pose.rotation), last != null,
                     last?.Position ?? default, last?.Rotation ?? NQuaternion.Identity, photos.Count, freeBytes);
             if (test && decision == ShotDecision.Capture)
-                decision = CapturePolicy.TestShot(tracking, continuity.Speed, pos, photos.Select(p => p.Position).ToArray());
+                decision = CapturePolicy.TestShot(tracking, continuity.Speed, pos, ToNum(pose.rotation), CurrentSegment, photos);
             if (decision != ShotDecision.Capture)
             {
                 if (manual) SetNotice(CapturePolicy.Reason(decision));
@@ -607,9 +700,26 @@ namespace Eutopos.Capture
             }
             int current = revision;
             taking = true;
+            // Mode di layar bisa berubah sebelum encoder mengembalikan hasil.
+            takingAutoMap = !test && !manual;
             shotTimeout = Time.realtimeSinceStartupAsDouble + 2;
-            frameCapture.Request((frame, error) => ReceivePhoto(current, role, frame, error, manual),
-                frame => CheckShotPose(ToNum(frame.CamPosU), ToNum(frame.CamRotU)));
+            // Ambil indikator saat frame kamera tiba, sebelum JPEG selesai di thread latar.
+            string quality = null;
+            int? shotPointsP50 = null;
+            frameCapture.Request((frame, error) => ReceivePhoto(current, role, frame, error, manual, quality, shotPointsP50),
+                frame =>
+                {
+                    if (!CheckShotPose(ToNum(frame.CamPosU), ToNum(frame.CamRotU))) return false;
+                    if (!test)
+                    {
+                        shotPointsP50 = lastFeatureP50;
+                        quality = ManualGuidance.ShotLine(Time.realtimeSinceStartupAsDouble - cameraOpenedAt,
+                            frame.TimestampNs, photos.Count + 1, CurrentSegment, manual,
+                            cameraManager.autoFocusRequested, cameraManager.autoFocusEnabled,
+                            frame.ExposureS, frame.EdgeEnergy, manualGuidance.TurnDps, shotPointsP50);
+                    }
+                    return true;
+                }, measureMapQuality: !test);
             UpdateHud();
         }
 
@@ -623,11 +733,13 @@ namespace Eutopos.Capture
             return false;
         }
 
-        void ReceivePhoto(int current, string role, CapturedFrame frame, string error, bool manual)
+        void ReceivePhoto(int current, string role, CapturedFrame frame, string error, bool manual,
+            string quality, int? shotPointsP50)
         {
-            if (revision != current) return;
-            taking = false;
-            if (!IsCamera || paused || !trackingGate.CanCapture || (ui != null && ui.IsModalOpen)) return;
+            if (revision != current || !taking) return;
+            taking = takingAutoMap = false;
+            if (!IsCamera || paused || !trackingGate.CanCapture || driftGuard.BlocksShot(role == MapRole, manual) ||
+                (ui != null && ui.IsModalOpen)) return;
             if (Time.realtimeSinceStartupAsDouble >= shotTimeout)
             {
                 SetNotice("Camera did not return a photo.");
@@ -643,8 +755,8 @@ namespace Eutopos.Capture
             if (!CheckShotPose(ToNum(arCamera.transform.position), ToNum(arCamera.transform.rotation))) return;
             if (role == TestRole)
             {
-                var decision = CapturePolicy.TestShot(true, continuity.Speed, position,
-                    session.Records(TestRole).Select(p => p.Position).ToArray());
+                var decision = CapturePolicy.TestShot(true, continuity.Speed, position, ToNum(frame.CamRotU),
+                    CurrentSegment, session.Records(TestRole));
                 if (decision != ShotDecision.Capture)
                 {
                     SetNotice(CapturePolicy.Reason(decision));
@@ -665,15 +777,43 @@ namespace Eutopos.Capture
                 {
                     var mapRecords = session.Records(MapRole);
                     if (mapRecords.Count > 0) anchorTracker?.AttachMapPhoto(mapRecords[mapRecords.Count - 1]);
+                    double now = Time.realtimeSinceStartupAsDouble;
+                    if (bench.LinkGuard || bench.SwingGuide)
+                    {
+                        bool wasAtRisk = linkGuard.AtRisk;
+                        linkGuard.ObservePhoto(mapRecords, frame.EdgeEnergy, shotPointsP50, now);
+                        if (bench.LinkGuard && linkGuard.AtRisk != wasAtRisk)
+                        {
+                            WriteDiagnostic(LinkGuard.DiagnosticLine(now - cameraOpenedAt,
+                                linkGuard.AtRisk ? "enter" : "exit", mapRecords.Count,
+                                linkGuard.LastEdgeRatio, shotPointsP50, linkGuard.ReturnTo?.File,
+                                linkGuard.Message(now)));
+                        }
+                    }
+                    if (bench.SwingGuide)
+                    {
+                        swingGuide.ObservePhoto(mapRecords, linkGuard.LastDetailGood, linkGuard.AtRisk);
+                        LogSwingEvent(now, mapRecords.Count);
+                        if (swingGuide.LastEvent == "done")
+                            SetNotice("Both directions captured. Keep walking.", 2.5, warning: false);
+                        RefreshRedGaps(mapRecords);
+                    }
+                }
+                else if (role == TestRole && bench.TestGuide && testGuide != null)
+                {
+                    testGuide.Rebuild(session.Records(TestRole));
+                    WriteDiagnostic(TestGuide.DiagnosticLine(Time.realtimeSinceStartupAsDouble - cameraOpenedAt,
+                        testGuide.PhotoCount, testGuide.OnPathCount, testGuide.PlaceCount));
                 }
                 freeBytes = Math.Max(0, freeBytes - frame.Jpeg.LongLength);
                 RebuildFrustums();
                 cameraUi?.TriggerCaptureFeedback();
                 CaptureDeviceBridge.TriggerLightHaptic();
                 UpdateHud();
+                if (quality != null) WriteDiagnostic(quality);
                 WriteDiagnostic(CapturePerf.ShotLine(session.Count(MapRole) + session.Count(TestRole),
                     frame.ConvertMs, frame.RotateMs, frame.EncodeMs, saveMs,
-                    frame.MainMs + CapturePerf.ElapsedMs(callbackStart)));
+                    frame.MainMs + CapturePerf.ElapsedMs(callbackStart), frame.Jpeg.Length));
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException)
             {
@@ -685,7 +825,7 @@ namespace Eutopos.Capture
         void StopShot()
         {
             if (!taking) return;
-            taking = false;
+            taking = takingAutoMap = false;
             frameCapture.Request(null);
         }
 
@@ -703,6 +843,33 @@ namespace Eutopos.Capture
                 if (session.UndoLast(CurrentRole))
                 {
                     if (removedMapFile != null) anchorTracker?.RemoveMapPhoto(removedMapFile);
+                    if (CurrentRole == MapRole)
+                    {
+                        var remaining = session.Records(MapRole);
+                        double now = Time.realtimeSinceStartupAsDouble;
+                        if (bench.LinkGuard || bench.SwingGuide)
+                        {
+                            bool wasAtRisk = linkGuard.AtRisk;
+                            linkGuard.ObserveUndo(remaining);
+                            if (bench.LinkGuard && wasAtRisk && !linkGuard.AtRisk)
+                            {
+                                WriteDiagnostic(LinkGuard.DiagnosticLine(now - cameraOpenedAt,
+                                    "reset", remaining.Count, null, null, null, null));
+                            }
+                        }
+                        if (bench.SwingGuide)
+                        {
+                            swingGuide.ObserveUndo(remaining);
+                            LogSwingEvent(now, remaining.Count);
+                            PruneDeletedRedGaps(remaining);
+                        }
+                    }
+                    else if (CurrentRole == TestRole && bench.TestGuide && testGuide != null)
+                    {
+                        testGuide.Rebuild(session.Records(TestRole));
+                        WriteDiagnostic(TestGuide.DiagnosticLine(Time.realtimeSinceStartupAsDouble - cameraOpenedAt,
+                            testGuide.PhotoCount, testGuide.OnPathCount, testGuide.PlaceCount));
+                    }
                     RebuildFrustums();
                     SetNotice("1 photo removed", 2.5, warning: false);
                 }
@@ -721,6 +888,10 @@ namespace Eutopos.Capture
             {
                 if (screen == ScreenView.Record && session.Count(MapRole) > 0)
                 {
+                    redGapSpans.Clear();
+                    redGapPhotos.Clear();
+                    activeArrowTargetDeg = null;
+                    directionArrow.Reset();
                     WriteAnchoredSnapshot();
                     session.SetStage(SessionStage.Testing);
                     ShowCamera(true);
@@ -752,7 +923,9 @@ namespace Eutopos.Capture
                 return;
             }
             frustums.Rebuild(session.Records(MapRole), session.Records(TestRole), overlay,
-                anchorTracker != null ? (Func<FrameRecord, (NVector, NQuaternion)>)anchorTracker.ResolvePose : null);
+                anchorTracker != null ? (Func<FrameRecord, (NVector, NQuaternion)>)anchorTracker.ResolvePose : null,
+                highlight: bench.LinkGuard && linkGuard.AtRisk ? linkGuard.ReturnTo : null,
+                redHighlights: bench.SwingGuide && redGapPhotos.Count > 0 ? redGapPhotos : null);
         }
 
         void SetNotice(string message, double seconds = 2, bool warning = true)
@@ -767,23 +940,29 @@ namespace Eutopos.Capture
             if (!IsCamera || cameraUi == null) return;
             bool isTest = screen == ScreenView.Test;
             int count = session.Count(CurrentRole);
-            float distanceM = isTest ? 0f : CapturePolicy.DistanceM(session.Records(MapRole));
+            var mapPhotos = isTest ? null : session.Records(MapRole);
+            float distanceM = isTest ? 0f : CapturePolicy.DistanceM(mapPhotos);
             var elapsed = DateTime.UtcNow - session.StartedUtc;
 
-            cameraUi.TelemetryText.text = CaptureHudPolicy.TelemetryLine(isTest, count, distanceM);
+            int? activeTestPlaces = isTest && bench.TestGuide && testGuide != null && testGuide.IsActive(CurrentSegment)
+                ? (int?)testGuide.PlaceCount
+                : null;
+            cameraUi.TelemetryText.text = CaptureHudPolicy.TelemetryLine(isTest, count, distanceM, activeTestPlaces);
             cameraUi.DurationText.text = CaptureHudPolicy.DurationText(elapsed);
-            cameraUi.SetTrackingIndicator(CaptureHudPolicy.TrackingLevel(
-                tracking, trackingGate.IsStable, trackingGate.NeedsResume, continuity.Speed));
+            var level = CaptureHudPolicy.TrackingLevel(
+                tracking, trackingGate.IsStable, trackingGate.NeedsResume, continuity.Speed);
             cameraUi.SetStorageAlert(CaptureHudPolicy.StorageAlert(freeBytes), CaptureHudPolicy.StorageAlertText(freeBytes));
 
-            cameraUi.SetResumeBanner(trackingGate.NeedsResume, trackingGate.IsStable);
+            cameraUi.SetResumeBanner(trackingGate.NeedsResume, trackingGate.IsStable, !isTest, count > 0);
 
             // Micro-toast kontekstual (disembunyikan saat banner Lanjut segmen mengambil prioritas utama di zona bawah)
+            double now = Time.realtimeSinceStartupAsDouble;
             string activeToast = null;
             bool toastWarn = true;
+            double? nextArrowTarget = null;
             if (!trackingGate.NeedsResume)
             {
-                if (Time.realtimeSinceStartupAsDouble < noticeUntil && !string.IsNullOrEmpty(notice))
+                if (now < noticeUntil && !string.IsNullOrEmpty(notice))
                 {
                     activeToast = notice;
                     toastWarn = noticeIsWarning;
@@ -800,14 +979,59 @@ namespace Eutopos.Capture
                 {
                     activeToast = CapturePolicy.Reason(ShotDecision.TooFast);
                 }
+                else
+                {
+                    if (!isTest)
+                    {
+                        NVector camPos = ToNum(arCamera.transform.position);
+                        double camHeading = WalkCoverage.ForwardDeg(ToNum(arCamera.transform.rotation));
+                        bool swingInRange = swingGuide.IsCameraInRange(camPos);
+                        var hint = CaptureHudPolicy.EvaluateMapHint(trackingGate.IsStable, trackingGate.NeedsResume,
+                            linkGuard, bench.LinkGuard, swingGuide, bench.SwingGuide, camHeading,
+                            driftGuard, auto && !autoPaused, manualGuidance, now, featureHintUntil, swingInRange);
+                        activeToast = hint.Message;
+                        toastWarn = hint.IsWarning;
+                        if (hint.IsWarning) level = TrackingIndicatorLevel.Warning;
+                        if (hint.Source == MapHintSource.Swing)
+                        {
+                            nextArrowTarget = swingGuide.TargetHeadingDeg;
+                        }
+                        else if (hint.Source == MapHintSource.LinkGuard && linkGuard.ReturnTo != null)
+                        {
+                            NQuaternion rot = anchorTracker != null
+                                ? anchorTracker.ResolvePose(linkGuard.ReturnTo).Rotation
+                                : linkGuard.ReturnTo.Rotation;
+                            nextArrowTarget = WalkCoverage.ForwardDeg(rot);
+                        }
+                    }
+                    else if (bench.TestGuide && testGuide != null && testGuide.IsActive(CurrentSegment))
+                    {
+                        double camHeading = WalkCoverage.ForwardDeg(ToNum(arCamera.transform.rotation));
+                        var testHint = testGuide.EvaluateCamera(ToNum(arCamera.transform.position), camHeading, CurrentSegment);
+                        activeToast = testHint.Message;
+                        toastWarn = false;
+                        nextArrowTarget = testHint.TargetHeadingDeg;
+                    }
+                    if (activeToast == null && now < featureHintUntil)
+                    {
+                        activeToast = "Few details here. Point the camera at doors, signs or the ceiling edge.";
+                        toastWarn = true;
+                    }
+                }
             }
+            activeArrowTargetDeg = nextArrowTarget;
+            UpdateDirectionArrow();
+            cameraUi.SetTrackingIndicator(level);
             cameraUi.SetToast(activeToast, toastWarn);
+            ShowMovement(movement.Condition, now);
 
             cameraUi.SetModeSwitcher(visible: !isTest, autoMode: auto, locked: trackingGate.NeedsResume);
-            var shutterMode = CaptureHudPolicy.ShutterMode(isTest, auto, autoPaused, trackingGate.CanCapture);
+            bool canUseShutter = trackingGate.CanCapture &&
+                !CaptureHudPolicy.HoldShutter(isTest, auto, autoPaused, driftGuard.HoldAuto);
+            var shutterMode = CaptureHudPolicy.ShutterMode(isTest, auto, autoPaused, canUseShutter);
             float autoProgress = shutterMode == ShutterVisualMode.AutoActive ? ComputeAutoProgress() : 0f;
             cameraUi.SetShutterState(shutterMode, autoProgress,
-                interactable: !taking && !frameCapture.IsEncoding && trackingGate.CanCapture);
+                interactable: !taking && !frameCapture.IsEncoding && canUseShutter);
             cameraUi.SetUndoEnabled(count > 0 && !taking);
             cameraUi.SetFinishEnabled(!taking && count >= (isTest ? CapturePolicy.MinTestPhotos : 1));
             cameraUi.SetPointsActive(pointDisplay);
@@ -815,9 +1039,47 @@ namespace Eutopos.Capture
 
         int TotalPhotos() => session == null ? 0 : session.Count(MapRole) + session.Count(TestRole);
 
+        static CameraOption DescribeCamera(XRCameraConfiguration c) =>
+            new CameraOption(c.width, c.height, c.framerate, c.depthSensorSupported.ToString());
+
+        CameraOption? CurrentCamera() => cameraManager.currentConfiguration is { } active
+            ? DescribeCamera(active) : null;
+
+        void ConfigureCamera()
+        {
+            var options = Array.Empty<CameraOption>();
+            try
+            {
+                using var configs = cameraManager.GetConfigurations(Unity.Collections.Allocator.Temp);
+                options = new CameraOption[configs.Length];
+                for (int i = 0; i < configs.Length; i++) options[i] = DescribeCamera(configs[i]);
+                cameraConfigs = CameraPolicy.Apply(options, bench, CurrentCamera,
+                    index => cameraManager.currentConfiguration = configs[index]);
+            }
+            catch (Exception e) when (e is InvalidOperationException || e is NotSupportedException ||
+                e is ArgumentException)
+            {
+                cameraConfigs = CameraPolicy.Describe(options, null, null, bench, e.GetType().Name);
+            }
+        }
+
+        void RecordCameraConfigs()
+        {
+            if (configsLogged || cameraConfigs == null) return;
+            configsLogged = true;
+            WriteDiagnostic(cameraConfigs);
+            try { CameraPolicy.Remember(session, cameraConfigs); }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                SetNotice("Could not save camera configuration.");
+            }
+        }
+
         void OnCameraFrame(ARCameraFrameEventArgs args)
         {
-            if (!IsCamera || paused || !args.timestampNs.HasValue) return;
+            if (!IsCamera || paused) return;
+            if (screen == ScreenView.Record) RecordCameraConfigs();
+            if (!args.timestampNs.HasValue) return;
             long ts = args.timestampNs.Value;
             // Sertakan timestamp terakhir jendela sebelumnya agar jeda lintas batas 1 detik tetap tercatat.
             if (cameraTimestampsNs.Count == 0 && hasLastCameraTimestamp)
@@ -858,10 +1120,144 @@ namespace Eutopos.Capture
             return hasPositions;
         }
 
+        void ShowMovement(string condition, double now)
+        {
+            // Pelatih gerak tidak lagi tampil di HUD, tetapi transisi kondisinya tetap dicatat dengan visible=false.
+            if (shownMovement == condition) return;
+            double seconds = now - cameraOpenedAt;
+            if (condition != null)
+            {
+                movement.MarkShown(ToNum(arCamera.transform.position));
+                WriteDiagnostic(movement.DiagnosticLine(seconds, condition, false, lastFeatureP50));
+            }
+            else if (shownMovement != null)
+            {
+                WriteDiagnostic(movement.DiagnosticLine(seconds, shownMovement, false, lastFeatureP50));
+            }
+            shownMovement = condition;
+        }
+
+        void ResetGuides(double now)
+        {
+            bool wasAtRisk = linkGuard.AtRisk;
+            bool hadWhite = linkGuard.ReturnTo != null;
+            linkGuard.Reset();
+            if (bench.LinkGuard && wasAtRisk)
+            {
+                WriteDiagnostic(LinkGuard.DiagnosticLine(now - cameraOpenedAt, "reset",
+                    session?.Count(MapRole), null, null, null, null));
+            }
+            bool hadRed = redGapPhotos.Count > 0;
+            redGapSpans.Clear();
+            redGapPhotos.Clear();
+            swingGuide.Reset();
+            if (bench.SwingGuide) LogSwingEvent(now, session?.Count(MapRole));
+            activeArrowTargetDeg = null;
+            directionArrow.Reset();
+            cameraUi?.SetDirectionArrow(ArrowSide.None);
+            if ((bench.LinkGuard && (wasAtRisk || hadWhite)) || (bench.SwingGuide && hadRed)) RebuildFrustums();
+        }
+
+        void LogSwingEvent(double now, int? photoIndex)
+        {
+            if (swingGuide.LastEvent == null) return;
+            WriteDiagnostic(SwingGuide.DiagnosticLine(now - cameraOpenedAt, swingGuide.LastEvent,
+                swingGuide.LastReason, photoIndex, swingGuide.SinceM, swingGuide.NeedForward, swingGuide.NeedBack));
+        }
+
+        void RefreshRedGaps(IReadOnlyList<FrameRecord> mapRecords)
+        {
+            if (redGapSpans.Count == 0) return;
+            for (int i = redGapSpans.Count - 1; i >= 0; i--)
+            {
+                var span = redGapSpans[i];
+                if (WalkCoverage.IsTwoWay(mapRecords, CurrentSegment, span.MidPhoto.Position.X, span.MidPhoto.Position.Z, span.HeadingDeg))
+                {
+                    redGapSpans.RemoveAt(i);
+                    redGapPhotos.RemoveAt(i);
+                }
+            }
+        }
+
+        void PruneDeletedRedGaps(IReadOnlyList<FrameRecord> remaining)
+        {
+            if (redGapSpans.Count == 0) return;
+            for (int i = redGapSpans.Count - 1; i >= 0; i--)
+            {
+                var target = redGapSpans[i].MidPhoto;
+                bool exists = false;
+                for (int j = 0; j < remaining.Count; j++)
+                {
+                    if (ReferenceEquals(remaining[j], target) || (target.File != null && remaining[j].File == target.File))
+                    {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (!exists)
+                {
+                    redGapSpans.RemoveAt(i);
+                    redGapPhotos.RemoveAt(i);
+                }
+            }
+        }
+
+        void UpdateDirectionArrow()
+        {
+            if (cameraUi == null || arCamera == null) return;
+            if (!activeArrowTargetDeg.HasValue || !IsCamera || !tracking || trackingGate.NeedsResume)
+            {
+                directionArrow.Reset();
+                cameraUi.SetDirectionArrow(ArrowSide.None);
+                return;
+            }
+            double camHeading = WalkCoverage.ForwardDeg(ToNum(arCamera.transform.rotation));
+            cameraUi.SetDirectionArrow(directionArrow.Update(activeArrowTargetDeg, camHeading));
+        }
+
+        void ResetMovement(double now)
+        {
+            ShowMovement(null, now);
+            movement.Reset();
+        }
+
+        void ResetFeatureWindow(double now)
+        {
+            ResetMovement(now);
+            featureHealth.ResetWindow();
+            manualGuidance.Reset();
+            lastFeatureP50 = null;
+            featureHintUntil = 0;
+            bool wasHeld = driftGuard.HoldAuto;
+            driftGuard.Reset();
+            if (wasHeld) LogDriftTransition(now, "reset");
+        }
+
+        void ObserveDrift(FeatureWindow features, double now)
+        {
+            bool wasHeld = driftGuard.HoldAuto;
+            driftGuard.Observe(features);
+            if (driftGuard.HoldAuto == wasHeld) return;
+
+            if (driftGuard.HoldAuto && takingAutoMap) StopShot();
+            nextHud = 0;
+            LogDriftTransition(now, driftGuard.HoldAuto ? "zero" : driftGuard.Unavailable ? "unavailable" : "recovered");
+        }
+
+        void LogDriftTransition(double now, string reason)
+        {
+            WriteDiagnostic(new JObject
+            {
+                ["event"] = "drift_guard",
+                ["t_s"] = now - cameraOpenedAt,
+                ["held"] = driftGuard.HoldAuto,
+                ["reason"] = reason,
+            }.ToString(Formatting.None));
+        }
+
         void ResetPerfWindow()
         {
-            featureHealth.ResetWindow();
-            lastFeatureP50 = null;
+            ResetFeatureWindow(Time.realtimeSinceStartupAsDouble);
             frameSamples.Clear();
             cpuMainSamples.Clear();
             cpuRenderSamples.Clear();
@@ -926,8 +1322,18 @@ namespace Eutopos.Capture
             lastFeatureP50 = features.Frames > 0 ? (int?)features.PointsP50 : null;
             WriteDiagnostic(CapturePerf.FeaturesLine(now - cameraOpenedAt, features, arCamera.transform.position.y,
                 tracking, ARSession.notTrackingReason.ToString(), TotalPhotos(), CurrentSegment));
-            if (featureHealth.ShouldShowHint(features, bench.FeatureHintMinPoints, now))
-                SetNotice("Few details here. Point the camera at doors, signs or the ceiling edge.", 3);
+            if (tracking)
+            {
+                if (screen == ScreenView.Record)
+                {
+                    manualGuidance.ObserveDetails(lastFeatureP50);
+                    ObserveDrift(features, now);
+                }
+                if (featureHealth.ShouldShowHint(features, bench.FeatureHintMinPoints, now))
+                    featureHintUntil = now + 3;
+                else if (!FeatureHealth.IsLow(features, bench.FeatureHintMinPoints))
+                    featureHintUntil = 0;
+            }
 
             if (anchorTracker != null)
             {
@@ -1081,8 +1487,8 @@ namespace Eutopos.Capture
                     long baseBytes = done;
                     var progress = new Progress<double>(fraction =>
                     {
-                        if (this != null && current == revision)
-                            status.text = "Uploading " + ((baseBytes + fraction * file.size) / total).ToString("P0");
+                        if (this != null && current == revision && transfer == run && !ct.IsCancellationRequested)
+                            status.text = CaptureHttp.UploadText(baseBytes + fraction * file.size, total);
                     });
                     await uploader.Upload(state, stateFile, progress, ct);
                     done += file.size;
@@ -1111,7 +1517,8 @@ namespace Eutopos.Capture
             string version, string model)
         {
             string path = FramePackage.PrepareForUpload(active, role,
-                CaptureMeta.Json(version, model, active.StartedUtc, active.Count(role), active.TrackingLosses, role), "{}");
+                CaptureMeta.Json(version, model, active.StartedUtc, active.Count(role), active.TrackingLosses, role),
+                CameraPolicy.ForPackage(active, role));
             return (Path.GetFileName(path), role, path, new FileInfo(path).Length);
         }
 
@@ -1247,7 +1654,11 @@ namespace Eutopos.Capture
             if (pointCloudManager != null) pointCloudManager.trackablesChanged.RemoveListener(OnFeaturePoints);
             StopShot();
             PauseTransfer();
-            if (IsCamera) WriteAnchoredSnapshot();
+            if (IsCamera)
+            {
+                ResetFeatureWindow(Time.realtimeSinceStartupAsDouble);
+                WriteAnchoredSnapshot();
+            }
             anchorTracker?.ClearSession();
             perfLog?.FlushBlocking();
 #if UNITY_ANDROID && !UNITY_EDITOR

@@ -21,6 +21,9 @@ namespace Eutopos.Core.Tests
             Assert.That(cfg.EncodeOnMain, Is.False);
             Assert.That(cfg.CameraMaxLongSide, Is.EqualTo(0));
             Assert.That(cfg.FeatureHintMinPoints, Is.Zero);
+            Assert.That(cfg.LinkGuard, Is.True);
+            Assert.That(cfg.SwingGuide, Is.True);
+            Assert.That(cfg.TestGuide, Is.True);
             Assert.That(cfg.LoadedFromFile, Is.False);
             Assert.That(warning, Is.Null);
         }
@@ -95,6 +98,45 @@ namespace Eutopos.Core.Tests
             Assert.That(cfg.EncodeOnMain, Is.False);
             Assert.That(cfg.CameraMaxLongSide, Is.EqualTo(0));
             Assert.That(warning, Is.Not.Null.And.Not.Empty);
+        }
+
+        [Test]
+        public void BenchConfig_LinkGuardToggle()
+        {
+            var disabled = BenchConfig.Parse("{\"link_guard\":false}");
+            Assert.That(disabled.LinkGuard, Is.False);
+            Assert.That(JObject.Parse(disabled.DiagnosticLine()).Value<bool>("link_guard"), Is.False);
+
+            string warn = null;
+            var invalid = BenchConfig.Parse("{\"link_guard\":\"no\"}", msg => warn = msg);
+            Assert.That(invalid.LinkGuard, Is.True);
+            Assert.That(warn, Is.Not.Null.And.Not.Empty);
+        }
+
+        [Test]
+        public void BenchConfig_SwingGuideToggle()
+        {
+            var disabled = BenchConfig.Parse("{\"swing_guide\":false}");
+            Assert.That(disabled.SwingGuide, Is.False);
+            Assert.That(JObject.Parse(disabled.DiagnosticLine()).Value<bool>("swing_guide"), Is.False);
+
+            string warn = null;
+            var invalid = BenchConfig.Parse("{\"swing_guide\":1}", msg => warn = msg);
+            Assert.That(invalid.SwingGuide, Is.True);
+            Assert.That(warn, Is.Not.Null.And.Not.Empty);
+        }
+
+        [Test]
+        public void BenchConfig_TestGuideToggle()
+        {
+            var disabled = BenchConfig.Parse("{\"test_guide\":false}");
+            Assert.That(disabled.TestGuide, Is.False);
+            Assert.That(JObject.Parse(disabled.DiagnosticLine()).Value<bool>("test_guide"), Is.False);
+
+            string warn = null;
+            var invalid = BenchConfig.Parse("{\"test_guide\":\"yes\"}", msg => warn = msg);
+            Assert.That(invalid.TestGuide, Is.True);
+            Assert.That(warn, Is.Not.Null.And.Not.Empty);
         }
     }
 }

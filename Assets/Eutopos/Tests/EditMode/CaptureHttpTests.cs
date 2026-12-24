@@ -17,12 +17,14 @@ namespace Eutopos.Core.Tests
         {
             public readonly List<HttpCall> Calls = new List<HttpCall>();
             readonly Queue<HttpReply> replies;
+            public Action<HttpCall> BeforeReply;
 
             public FakeHttp(params HttpReply[] replies) => this.replies = new Queue<HttpReply>(replies);
 
             public Task<HttpReply> Send(HttpCall call)
             {
                 Calls.Add(call);
+                BeforeReply?.Invoke(call);
                 Assert.That(replies.Count, Is.GreaterThan(0), $"{call.Method} tanpa balasan uji");
                 return Task.FromResult(replies.Dequeue());
             }
@@ -71,6 +73,97 @@ namespace Eutopos.Core.Tests
         Task Upload(ICaptureHttp http, Func<TimeSpan, Task> delay = null) =>
             new TusUploader(http, Auth, 50, delay ?? (_ => Task.CompletedTask))
                 .Upload(state, stateFile, null, CancellationToken.None);
+
+        sealed class RecordedProgress : IProgress<double>
+        {
+            public readonly List<double> Values = new List<double>();
+            public void Report(double value) => Values.Add(value);
+        }
+
+        [Test]
+        public async Task DefaultChunksSplitFiveMiBIntoTwoTwoOne()
+        {
+            const int mb = 1024 * 1024;
+            using (var file = File.OpenWrite(state.Path)) file.SetLength(state.Size = 5 * mb);
+            var http = new FakeHttp(Created(), Offset(204, 2 * mb), Offset(204, 4 * mb), Offset(204, 5 * mb));
+            await new TusUploader(http, Auth).Upload(state, stateFile, null, CancellationToken.None);
+            var patches = http.Calls.Where(c => c.Method == "PATCH").ToArray();
+            Assert.That(patches.Select(c => c.Headers["Upload-Offset"]), Is.EqualTo(new[] { "0", "2097152", "4194304" }));
+            Assert.That(patches.Select(c => c.Body.Length), Is.EqualTo(new[] { 2 * mb, 2 * mb, mb }));
+        }
+
+        [Test]
+        public async Task LiveBytesStayBelowPatchEndAndNeverAdvanceSavedOffset()
+        {
+            var log = new RecordedProgress();
+            var http = new FakeHttp(Created(), Offset(204, 60), Offset(204, 120));
+            http.BeforeReply = call =>
+            {
+                if (call.Method != "PATCH") return;
+                long start = state.Offset;
+                foreach (long n in new long[] { -1, 12, 10, 12, 30, 60, long.MaxValue })
+                    call.OnUploadedBytes?.Invoke(n);
+                Assert.That(UploadState.Load(stateFile).Offset, Is.EqualTo(start));
+                Assert.That(log.Values.Last(), Is.EqualTo((start + 59) / 120d));
+            };
+            await new TusUploader(http, Auth, 60).Upload(state, stateFile, log, CancellationToken.None);
+            Assert.That(log.Values, Is.EqualTo(new[] { 0, 0.1, 0.25, 59 / 120d, 0.5, 0.6, 0.75, 119 / 120d, 1 }));
+            Assert.That(UploadState.Load(stateFile).Offset, Is.EqualTo(120));
+        }
+
+        [Test]
+        public async Task ResumeProgressStartsAtHeadThenAddsOnlyNewBytes()
+        {
+            state.Url = "https://capture.example.test/files/old";
+            state.Offset = 30;
+            state.Save(stateFile);
+            var log = new RecordedProgress();
+            var http = new FakeHttp(Offset(200, 60), Offset(204, 120));
+            http.BeforeReply = c => c.OnUploadedBytes?.Invoke(30);
+            await new TusUploader(http, Auth).Upload(UploadState.Load(stateFile), stateFile, log, CancellationToken.None);
+            Assert.That(log.Values, Is.EqualTo(new[] { 0.5, 0.75, 1 }));
+        }
+
+        [Test]
+        public async Task RetryDoesNotDoubleCountOrRewindAndFailureKeepsConfirmedState()
+        {
+            var log = new RecordedProgress();
+            var http = new FakeHttp(Created(), Offset(204, 60), Reply(503), Reply(400));
+            http.BeforeReply = c =>
+            {
+                c.OnUploadedBytes?.Invoke(12);
+                c.OnUploadedBytes?.Invoke(48);
+            };
+            var uploader = new TusUploader(http, Auth, 60, _ => Task.CompletedTask);
+            try
+            {
+                await uploader.Upload(state, stateFile, log, CancellationToken.None);
+                Assert.Fail("Expected the last PATCH to fail.");
+            }
+            catch (CaptureHttpException e) { Assert.That(e.Status, Is.EqualTo(400)); }
+            Assert.That(log.Values, Is.EqualTo(new[] { 0, 0.1, 0.4, 0.5, 0.6, 0.9 }));
+            Assert.That(UploadState.Load(stateFile).Offset, Is.EqualTo(60));
+        }
+
+        [TestCase("PATCH", 2097152, 94)]
+        [TestCase("PATCH", 32769, 32)]
+        [TestCase("POST", 2097152, 30)]
+        [TestCase("HEAD", 0, 30)]
+        [TestCase("GET", 0, 30)]
+        public void TimeoutAllowsSlowPatchesOnly(string method, int length, int seconds)
+        {
+            var call = new HttpCall { Method = method, Body = length > 0 ? new byte[length] : null };
+            Assert.That(call.TimeoutSeconds, Is.EqualTo(seconds));
+        }
+
+        [TestCase(31457280, 73400320, "Uploading 43% · 30 / 70 MB")]
+        [TestCase(314573, 629146, "Uploading 50% · 0.3 / 0.6 MB")]
+        [TestCase(629146, 629146, "Uploading 100% · 0.6 / 0.6 MB")]
+        [TestCase(73400319, 73400320, "Uploading 99% · 69.99 / 70 MB")]
+        public void UploadTextShowsSmallFilesAndWaitsForConfirmation(long sent, long total, string expected)
+        {
+            Assert.That(CaptureHttp.UploadText(sent, total), Is.EqualTo(expected));
+        }
 
         static void AssertAuth(HttpCall call)
         {

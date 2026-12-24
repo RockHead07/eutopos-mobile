@@ -20,13 +20,33 @@ namespace Eutopos.Capture
         {
             using var request = new UnityWebRequest(call.Url, call.Method);
             request.redirectLimit = 0;
-            request.timeout = 30;
+            request.timeout = call.TimeoutSeconds;
             request.downloadHandler = new DownloadHandlerBuffer();
             if (call.Body != null) request.uploadHandler = new UploadHandlerRaw(call.Body);
             foreach (var header in call.Headers) request.SetRequestHeader(header.Key, header.Value);
             bool upload = call.Headers.ContainsKey("Tus-Resumable");
             if (upload) uploads.Add(request);
-            try { await Awaitable.FromAsyncOperation(request.SendWebRequest()); }
+            try
+            {
+                var operation = request.SendWebRequest();
+                if (call.OnUploadedBytes == null)
+                {
+                    await Awaitable.FromAsyncOperation(operation);
+                }
+                else
+                {
+                    ulong last = 0;
+                    while (!operation.isDone)
+                    {
+                        // Kembali lewat antrean Unity, termasuk ketika Editor tidak dalam Play Mode.
+                        await Task.Yield();
+                        ulong sent = request.uploadedBytes;
+                        if (sent <= last) continue;
+                        last = sent;
+                        call.OnUploadedBytes((long)sent);
+                    }
+                }
+            }
             finally { if (upload) uploads.Remove(request); }
 
             return new HttpReply

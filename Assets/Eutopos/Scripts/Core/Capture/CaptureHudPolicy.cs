@@ -8,6 +8,20 @@ namespace Eutopos.Core.Capture
     public enum TrackingIndicatorLevel { Ok, Warning, Error }
     public enum StorageAlertLevel { None, Warning, Critical }
     public enum ShutterVisualMode { Manual, AutoActive, AutoPaused, Locked }
+    public enum MapHintSource { None, AutoHeld, LinkGuard, Swing, Drift, HoldSteady }
+
+    public readonly struct MapHintResult
+    {
+        public readonly string Message;
+        public readonly MapHintSource Source;
+        public bool IsWarning => Source != MapHintSource.None && Source != MapHintSource.Swing;
+
+        public MapHintResult(string message, MapHintSource source)
+        {
+            Message = message;
+            Source = source;
+        }
+    }
 
     /// <summary>
     /// Pure C# (zero UnityEngine dependency) HUD rules for Eutopos Capture camera screen:
@@ -57,6 +71,14 @@ namespace Eutopos.Core.Capture
             return TrackingIndicatorLevel.Ok;
         }
 
+        public static string ResumeBannerMessage(bool stable, bool recordingMap, bool hasEarlierMapPhotos)
+        {
+            if (!stable) return "Capture paused · waiting for stable tracking...";
+            if (recordingMap && hasEarlierMapPhotos)
+                return "Tracking recovered · aim at a detail from an earlier photo, then resume.";
+            return "Tracking recovered · ready to resume";
+        }
+
         public static StorageAlertLevel StorageAlert(long freeBytes)
         {
             if (freeBytes < StorageCriticalBytes) return StorageAlertLevel.Critical;
@@ -73,6 +95,61 @@ namespace Eutopos.Core.Capture
             return level == StorageAlertLevel.Critical
                 ? $"Critical storage ({formatted} GiB left)"
                 : $"Low storage ({formatted} GiB left)";
+        }
+
+        public static bool HoldShutter(bool isTest, bool autoMode, bool autoPaused, bool holdAuto) =>
+            !isTest && autoMode && !autoPaused && holdAuto;
+
+        public static string MapHint(bool stable, bool needsResume, LinkGuard linkGuard, bool linkGuardEnabled,
+            CaptureDriftGuard guard, bool auto, ManualGuidance manual, double now, double featureHintUntil) =>
+            EvaluateMapHint(stable, needsResume, linkGuard, linkGuardEnabled, null, false, 0.0, guard, auto, manual, now, featureHintUntil).Message;
+
+        public static MapHintResult EvaluateMapHint(bool stable, bool needsResume, LinkGuard linkGuard, bool linkGuardEnabled,
+            SwingGuide swingGuide, bool swingGuideEnabled, double cameraHeadingDeg,
+            CaptureDriftGuard guard, bool auto, ManualGuidance manual, double now, double featureHintUntil,
+            bool swingInRange = true)
+        {
+            if (!stable || needsResume) return default;
+            if (guard.HoldAuto && auto)
+                return new MapHintResult("Auto held. Aim at a sign or doorway to resume.", MapHintSource.AutoHeld);
+            if (linkGuardEnabled)
+            {
+                string linkMessage = linkGuard?.Message(now);
+                if (linkMessage != null) return new MapHintResult(linkMessage, MapHintSource.LinkGuard);
+            }
+            if (swingGuideEnabled && swingGuide != null && swingGuide.Active && swingInRange)
+            {
+                string swingMsg = SwingMessage(swingGuide, cameraHeadingDeg, auto);
+                if (swingMsg != null) return new MapHintResult(swingMsg, MapHintSource.Swing);
+            }
+            string drift = DriftMessage(guard, auto);
+            if (drift != null) return new MapHintResult(drift, MapHintSource.Drift);
+            string steady = manual.Hint(!auto, now, featureHintUntil);
+            return steady != null ? new MapHintResult(steady, MapHintSource.HoldSteady) : default;
+        }
+
+        public static string SwingMessage(SwingGuide swing, double cameraHeadingDeg, bool autoMode)
+        {
+            if (swing == null || !swing.Active) return null;
+            if (WalkCoverage.AngleDiff(swing.TargetHeadingDeg, cameraHeadingDeg) <= DirectionArrow.HideAngleDeg)
+                return autoMode ? "Good. Hold steady." : "Good. Take a photo here.";
+            if (swing.NeedForward)
+            {
+                return autoMode
+                    ? "Face forward along your route. Keep stepping as you turn."
+                    : "Face forward along your route. Keep stepping and tap as you turn.";
+            }
+            return autoMode
+                ? "Now face back along your route. Keep stepping as you turn."
+                : "Now face back along your route. Keep stepping and tap as you turn.";
+        }
+
+        public static string DriftMessage(CaptureDriftGuard guard, bool autoMode, bool pivot = false)
+        {
+            if (guard.HoldAuto && autoMode) return "Auto held. Aim at a sign or doorway to resume.";
+            if (guard.HoldAuto || guard.Low) return "Few details. Aim at a sign or doorway.";
+            if (guard.Unavailable) return "Feature data unavailable. Check your view.";
+            return null;
         }
 
         public static ShutterVisualMode ShutterMode(bool isTestStage, bool autoMode, bool autoPaused, bool canCapture)
@@ -106,16 +183,19 @@ namespace Eutopos.Core.Capture
             return $"Exit to Home? {total} {noun} saved as a draft and can be resumed later.";
         }
 
-        public static string FinishRecordDialogMessage(int mapCount, float distanceM, out bool hasSoftWarning)
+        public static string FinishRecordDialogMessage(int mapCount, float distanceM, out bool hasSoftWarning,
+            int gapsOver12M = 0, double longestGapM = 0)
         {
             hasSoftWarning = mapCount < SoftMinMapPhotos;
             string dist = Math.Max(0f, distanceM).ToString("0.0", Invariant);
             string noun = mapCount == 1 ? "photo" : "photos";
-            if (hasSoftWarning)
-            {
-                return $"Only {mapCount} map {noun} captured ({dist} m). Maps with fewer than {SoftMinMapPhotos} photos may fail reconstruction. Continue to test photos anyway?";
-            }
-            return $"Continue to test photo capture? {mapCount} map {noun} ({dist} m) recorded.";
+            string baseMsg = hasSoftWarning
+                ? $"Only {mapCount} map {noun} captured ({dist} m). Maps with fewer than {SoftMinMapPhotos} photos may fail reconstruction. Continue to test photos anyway?"
+                : $"Continue to test photo capture? {mapCount} map {noun} ({dist} m) recorded.";
+            if (gapsOver12M <= 0) return baseMsg;
+            string longest = Math.Max(0.0, longestGapM).ToString("0.0", Invariant);
+            string lead = gapsOver12M == 1 ? "1 stretch lacks" : $"{gapsOver12M} stretches lack";
+            return $"{baseMsg} {lead} photos facing both ways along the route (longest {longest} m). Visitors may not be recognized there.";
         }
 
         public static string FinishTestDialogMessage(int mapCount, int testCount)
@@ -123,6 +203,23 @@ namespace Eutopos.Core.Capture
             string mapNoun = mapCount == 1 ? "photo" : "photos";
             string testNoun = testCount == 1 ? "photo" : "photos";
             return $"Finish session and start upload? {mapCount} map {mapNoun} and {testCount} test {testNoun} are ready to package.";
+        }
+
+        public static string FinishTestDialogMessage(int mapCount, int testCount, bool testGuideActive, int places,
+            out string title, out string confirmLabel, out bool warningAccent)
+        {
+            string baseMsg = FinishTestDialogMessage(mapCount, testCount);
+            if (testGuideActive && places < TestGuide.TargetPlaces)
+            {
+                title = "Test photos may be too easy";
+                confirmLabel = "Upload Anyway";
+                warningAccent = true;
+                return $"{baseMsg} Only {places} of {TestGuide.TargetPlaces} places were photographed in both walking directions, so the test result may be too optimistic.";
+            }
+            title = "Start Upload?";
+            confirmLabel = "Start Upload";
+            warningAccent = false;
+            return baseMsg;
         }
 
         public static string SegmentNotice(bool previousKept, int hiddenPhotos, bool reopened, bool positionCorrected = false)
@@ -139,9 +236,17 @@ namespace Eutopos.Core.Capture
             return null;
         }
 
-        public static string TelemetryLine(bool isTestStage, int count, float distanceM)
+        public static string TelemetryLine(bool isTestStage, int count, float distanceM, int? testPlaces = null)
         {
-            if (isTestStage) return $"{count} / {CapturePolicy.MinTestPhotos} test photos";
+            if (isTestStage)
+            {
+                if (testPlaces.HasValue)
+                {
+                    string testNoun = count == 1 ? "test photo" : "test photos";
+                    return $"{count} {testNoun} · {testPlaces.Value} / {TestGuide.TargetPlaces} places";
+                }
+                return $"{count} / {CapturePolicy.MinTestPhotos} test photos";
+            }
             string dist = Math.Max(0f, distanceM).ToString("0.0", Invariant);
             string noun = count == 1 ? "photo" : "photos";
             return $"{count} {noun} · {dist} m";

@@ -16,6 +16,8 @@ namespace Eutopos.Capture
         static readonly Color32 Yellow = new Color32(255, 229, 110, 255);
         static readonly Color32 Blue = new Color32(103, 190, 255, 255);
         static readonly Color32 Gray = new Color32(150, 150, 150, 255);
+        static readonly Color32 White = new Color32(255, 255, 255, 255);
+        static readonly Color32 Red = new Color32(238, 92, 92, 255);
         static readonly int[] Edges = { 0, 1, 0, 2, 0, 3, 0, 4, 1, 2, 2, 3, 3, 4, 4, 1 };
 
         readonly List<Vector3> vertices = new List<Vector3>();
@@ -40,7 +42,9 @@ namespace Eutopos.Capture
             IReadOnlyList<FrameRecord> mapping,
             IReadOnlyList<FrameRecord> queries,
             OverlaySegments overlay,
-            Func<FrameRecord, (NVector Position, NQuaternion Rotation)> mapPoseResolver = null)
+            Func<FrameRecord, (NVector Position, NQuaternion Rotation)> mapPoseResolver = null,
+            FrameRecord highlight = null,
+            IReadOnlyList<FrameRecord> redHighlights = null)
         {
             vertices.Clear();
             colors.Clear();
@@ -52,7 +56,9 @@ namespace Eutopos.Capture
             {
                 var photo = mapping[i];
                 if (!overlay.Shows(photo.Segment)) continue;
-                Color32 color = photo.Segment != segment ? Gray : i == lastMap ? Yellow : segment == 0 ? Green : Orange;
+                bool isWhite = Matches(photo, highlight);
+                bool isRed = !isWhite && Contains(redHighlights, photo);
+                Color32 color = isWhite ? White : isRed ? Red : photo.Segment != segment ? Gray : i == lastMap ? Yellow : segment == 0 ? Green : Orange;
                 var pose = mapPoseResolver != null ? mapPoseResolver(photo) : (photo.Position, photo.Rotation);
                 Add(photo, pose.Position, pose.Rotation, color);
             }
@@ -81,6 +87,17 @@ namespace Eutopos.Capture
             vertices.Add(p + q * new Vector3(left, bottom, Depth));
             for (int i = 0; i < 5; i++) colors.Add(color);
             foreach (int edge in Edges) indices.Add(start + edge);
+        }
+
+        static bool Matches(FrameRecord a, FrameRecord b) =>
+            b != null && (ReferenceEquals(a, b) || (b.File != null && a.File == b.File));
+
+        static bool Contains(IReadOnlyList<FrameRecord> list, FrameRecord target)
+        {
+            if (list == null) return false;
+            for (int i = 0; i < list.Count; i++)
+                if (Matches(target, list[i])) return true;
+            return false;
         }
 
         void OnDestroy()

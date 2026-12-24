@@ -18,6 +18,7 @@ namespace Eutopos.Core.Capture
         public const long MinFreeBytes = 1L << 30;
         public const int MinTestPhotos = 5;
         public const float MinTestSpacingM = 1f;
+        public const double MinTestOppositeTurnDeg = 60.0;
 
         static readonly float DotAtMinTurn = (float)Math.Cos(MinTurnDeg * Math.PI / 360);
 
@@ -53,6 +54,33 @@ namespace Eutopos.Core.Capture
                     return ShotDecision.TooCloseToTest;
 
             return ShotDecision.Capture;
+        }
+
+        public static ShotDecision TestShot(bool tracking, float speed, Vector3 pos, Quaternion rot,
+            int currentSegment, IReadOnlyList<FrameRecord> previousTests)
+        {
+            if (!tracking) return ShotDecision.NotTracking;
+            if (speed > MaxSpeedMps) return ShotDecision.TooFast;
+            if (previousTests == null) return ShotDecision.Capture;
+            foreach (var previous in previousTests)
+            {
+                if (Vector3.DistanceSquared(pos, previous.Position) >= MinTestSpacingM * MinTestSpacingM)
+                    continue;
+                // Hanya foto uji pada segmen yang sama yang dibolehkan bila beda arah penuh >= 60 derajat.
+                if (previous.Segment == currentSegment && FullAngleDeg(rot, previous.Rotation) >= MinTestOppositeTurnDeg)
+                    continue;
+                return ShotDecision.TooCloseToTest;
+            }
+            return ShotDecision.Capture;
+        }
+
+        static double FullAngleDeg(Quaternion a, Quaternion b)
+        {
+            if (a.LengthSquared() <= 1e-8f || b.LengthSquared() <= 1e-8f) return 0.0;
+            var q1 = Quaternion.Normalize(a);
+            var q2 = Quaternion.Normalize(b);
+            double dot = Math.Min(1.0, Math.Abs((double)Quaternion.Dot(q1, q2)));
+            return 2.0 * Math.Acos(dot) * (180.0 / Math.PI);
         }
 
         public static float DistanceM(IReadOnlyList<FrameRecord> frames)
