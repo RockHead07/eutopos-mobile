@@ -17,6 +17,13 @@ namespace Eutopos.Core.Capture
         public string Url;
         public Dictionary<string, string> Headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public byte[] Body;
+        public Action<long> OnUploadedBytes;
+
+        // PATCH mendapat waktu transfer pada 32 KiB/detik ditambah waktu menunggu respons.
+        const int MinBytesPerSecond = 32 * 1024;
+        public int TimeoutSeconds => Method == "PATCH" && Body != null
+            ? 30 + (int)Math.Ceiling((double)Body.Length / MinBytesPerSecond)
+            : 30;
     }
 
     public sealed class HttpReply
@@ -50,8 +57,11 @@ namespace Eutopos.Core.Capture
 
         public void Apply(HttpCall c)
         {
-            c.Headers["CF-Access-Client-Id"] = ClientId;
-            c.Headers["CF-Access-Client-Secret"] = ClientSecret;
+            if (!string.IsNullOrWhiteSpace(ClientId))
+            {
+                c.Headers["CF-Access-Client-Id"] = ClientId;
+                c.Headers["CF-Access-Client-Secret"] = ClientSecret;
+            }
             c.Headers["Authorization"] = "Bearer " + AppToken;
         }
     }
@@ -75,6 +85,19 @@ namespace Eutopos.Core.Capture
     public static class CaptureHttp
     {
         public const int MaxAttempts = 8;
+
+        public static string UploadText(double sent, long total)
+        {
+            const double mb = 1024 * 1024;
+            // Sisakan 100% untuk konfirmasi terakhir, termasuk bila sisa hanya satu byte.
+            bool complete = sent >= total;
+            int percent = complete ? 100 : Math.Min(99, (int)Math.Round(100 * sent / total));
+            double scale = total < mb / 100 ? 1000000 : 100;
+            double units = Math.Round(total / mb * scale);
+            double size = units / scale;
+            double uploaded = complete ? size : Math.Min(units - 1, Math.Floor(sent / mb * scale)) / scale;
+            return FormattableString.Invariant($"Uploading {percent}% · {uploaded:0.######} / {size:0.######} MB");
+        }
 
         public static FailureKind Classify(HttpReply r)
         {
@@ -245,7 +268,9 @@ namespace Eutopos.Core.Capture
         readonly int chunkBytes;
         readonly Func<TimeSpan, Task> delay;
 
-        public TusUploader(ICaptureHttp http, CaptureAuth auth, int chunkBytes = 50 * 1024 * 1024,
+        public const int DefaultChunkBytes = 2 * 1024 * 1024;
+
+        public TusUploader(ICaptureHttp http, CaptureAuth auth, int chunkBytes = DefaultChunkBytes,
             Func<TimeSpan, Task> delay = null)
         {
             if (chunkBytes <= 0) throw new ArgumentOutOfRangeException(nameof(chunkBytes));
@@ -301,7 +326,16 @@ namespace Eutopos.Core.Capture
             }
 
             var uploadUrl = UploadUrl(endpoint, st.Url, 0);
-            progress?.Report((double)st.Offset / st.Size);
+            // Perkiraan untuk layar saja. Offset persisten selalu berasal dari server.
+            long displayed = -1;
+            void Report(long bytes)
+            {
+                if (bytes <= displayed) return;
+                displayed = bytes;
+                progress?.Report((double)bytes / st.Size);
+            }
+
+            Report(st.Offset);
             while (st.Offset < st.Size)
             {
                 ct.ThrowIfCancellationRequested();
@@ -319,6 +353,12 @@ namespace Eutopos.Core.Capture
                 patch.Headers["Content-Type"] = "application/offset+octet-stream";
                 patch.Headers["Upload-Offset"] = Number(st.Offset);
                 patch.Body = data;
+                if (progress != null)
+                {
+                    // Saat retry, byte dimulai lagi dari nol. Batas potongan menunggu konfirmasi.
+                    long start = st.Offset;
+                    patch.OnUploadedBytes = sent => Report(start + Math.Clamp(sent, 0L, count - 1L));
+                }
                 var (reply, retried) = await Send(patch, ct);
                 if (retried && CaptureHttp.Classify(reply) == FailureKind.JobClosed)
                 {
@@ -330,7 +370,7 @@ namespace Eutopos.Core.Capture
                 EnsureSuccess(reply);
                 st.Offset = ReadOffset(reply, st.Offset + 1, st.Offset + count);
                 st.Save(stateFile);
-                progress?.Report((double)st.Offset / st.Size);
+                Report(st.Offset);
             }
         }
 

@@ -49,6 +49,26 @@ namespace Eutopos.Core.Tests
             Assert.That(CaptureHudPolicy.TrackingLevel(tracking, stable, needsResume, speed), Is.EqualTo(expected));
         }
 
+        [TestCase(false, false, true, false)]
+        [TestCase(false, false, false, false)]
+        [TestCase(false, true, false, false)]
+        [TestCase(false, true, true, false)]
+        [TestCase(true, false, false, false)]
+        [TestCase(true, false, true, false)]
+        [TestCase(true, true, false, false)]
+        [TestCase(true, true, true, true)]
+        public void ResumeBannerOnlySuggestsBridgeForStableMapCaptureWithEarlierPhotos(
+            bool stable, bool recordingMap, bool hasEarlierMapPhotos, bool expectsBridge)
+        {
+            string message = CaptureHudPolicy.ResumeBannerMessage(stable, recordingMap, hasEarlierMapPhotos);
+            if (expectsBridge)
+                Assert.That(message, Does.Contain("earlier photo"));
+            else
+                Assert.That(message, Is.EqualTo(stable
+                    ? "Tracking recovered · ready to resume"
+                    : "Capture paused · waiting for stable tracking..."));
+        }
+
         [Test]
         public void StorageAlertTriggersOnlyBelowFiveAndOneGiB()
         {

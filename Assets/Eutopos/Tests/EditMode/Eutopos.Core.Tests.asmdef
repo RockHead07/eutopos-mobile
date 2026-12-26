@@ -1,7 +1,7 @@
 {
   "name": "Eutopos.Core.Tests",
   "rootNamespace": "Eutopos.Core.Tests",
-  "references": ["Eutopos.Core", "UnityEngine.TestRunner", "UnityEditor.TestRunner"],
+  "references": ["Eutopos.Core", "Eutopos.Capture.Editor", "UnityEngine.TestRunner", "UnityEditor.TestRunner"],
   "includePlatforms": ["Editor"],
   "excludePlatforms": [],
   "allowUnsafeCode": false,

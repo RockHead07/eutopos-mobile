@@ -27,6 +27,7 @@ namespace Eutopos.Capture.EditorTools
         [MenuItem("Eutopos/Build Capture APK")]
         public static void Build()
         {
+            ValidateServerConfig(Resources.Load<TextAsset>(VpsConfig.ResourceName)?.text);
             if (AssetDatabase.LoadAssetAtPath<SceneAsset>(ScenePath) == null) CreateScene();
             Directory.CreateDirectory("Builds");
             var android = NamedBuildTarget.Android;
@@ -81,6 +82,19 @@ namespace Eutopos.Capture.EditorTools
                 }
                 AssetDatabase.SaveAssets();
             }
+        }
+
+        public static void ValidateServerConfig(string json)
+        {
+            const string prefix = "Build Capture dibatalkan. ";
+            var config = VpsConfig.Parse(json, out string error);
+            if (config == null)
+                throw new BuildFailedException(prefix + error);
+            if (!Uri.TryCreate(config.BaseUrl, UriKind.Absolute, out var url) ||
+                (url.Scheme != Uri.UriSchemeHttps && url.Scheme != Uri.UriSchemeHttp))
+                throw new BuildFailedException(prefix + "Periksa base_url di vps-token.local.json (HTTP atau HTTPS).");
+            if (config.ClientId.Trim() == "ISI-CLIENT-ID.access" || config.ClientSecret.Trim() == "ISI-CLIENT-SECRET")
+                throw new BuildFailedException(prefix + "Ganti kredensial contoh di vps-token.local.json.");
         }
 
         public static void CreateScene()

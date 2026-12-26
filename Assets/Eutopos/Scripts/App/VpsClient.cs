@@ -48,6 +48,7 @@ namespace Eutopos.App
         {
             req.timeout = TimeoutS;
             req.redirectLimit = 0; // Access mengalihkan ke halaman login: tampilkan sebagai 3xx, jangan diikuti
+            if (string.IsNullOrWhiteSpace(Config.ClientId)) return;
             req.SetRequestHeader("CF-Access-Client-Id", Config.ClientId);
             req.SetRequestHeader("CF-Access-Client-Secret", Config.ClientSecret);
         }

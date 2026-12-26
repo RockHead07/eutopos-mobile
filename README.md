@@ -10,7 +10,8 @@ Status: MVP satu lantai dalam pengembangan. Spesifikasi: `docs/specs/2026-10-15-
 
 1. Unity 6000.3.14f1 dengan modul Android.
 2. Salin `vps-token.example.json` menjadi `Assets/Eutopos/Resources/vps-token.local.json` dan isi
-   Client ID dan Secret service token Cloudflare Access. Berkas itu tidak pernah di-commit.
+   alamat server. `client_id` dan `client_secret` hanya diisi kalau server berada di belakang
+   Cloudflare Access; selain itu hapus keduanya. Berkas itu tidak pernah di-commit.
 
 ## Lisensi
 

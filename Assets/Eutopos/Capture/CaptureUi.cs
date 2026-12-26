@@ -55,6 +55,7 @@ namespace Eutopos.Capture
 
         RectTransform screen;
         RectTransform activeModal;
+        Action activeModalCancel;
         CameraControls activeCamera;
         MotionHandle modalDimMotion;
         MotionHandle modalCardAlphaMotion;
@@ -181,10 +182,11 @@ namespace Eutopos.Capture
         }
 
         public void ShowConfirmDialog(string title, string body, string cancelLabel, string confirmLabel,
-            bool warningAccent, Action onConfirm)
+            bool warningAccent, Action onConfirm, Action onCancel = null)
         {
             CloseModal();
             activeModal = Node(modalLayer, "Confirm Dialog");
+            activeModalCancel = onCancel;
             Stretch(activeModal);
 
             // Dimmed backdrop blocks all raycasts behind modal (Layer 5)
@@ -226,6 +228,7 @@ namespace Eutopos.Capture
             var confirmBtn = CreateGlassPillButton(actions, confirmLabel, warningAccent ? StatusWarn : AccentGlass,
                 OnAccent, GlassRimSoft, 78, () =>
                 {
+                    activeModalCancel = null;
                     CloseModal();
                     onConfirm?.Invoke();
                 }, accentGlass: true);
@@ -265,10 +268,13 @@ namespace Eutopos.Capture
             modalDimMotion.TryCancel();
             modalCardAlphaMotion.TryCancel();
             modalCardScaleMotion.TryCancel();
+            Action cancel = activeModalCancel;
+            activeModalCancel = null;
             if (activeModal == null) return;
             activeModal.gameObject.SetActive(false);
             UnityEngine.Object.Destroy(activeModal.gameObject);
             activeModal = null;
+            cancel?.Invoke();
         }
 
         public sealed class CameraControls
@@ -322,12 +328,25 @@ namespace Eutopos.Capture
             public Image PointsIcon;
             public Text PointsLabel;
 
+            // Panah arah di tepi kiri/kanan area aman, tanpa alokasi per frame
+            public GameObject DirectionArrowRoot;
+            public RectTransform DirectionArrowRect;
+            public RectTransform DirectionArrowIconRect;
+            public Text DirectionArrowText;
+
             // Layer 1 & Sprites
             internal Image FlashFrame;
             internal CaptureSprites Sprites;
             internal bool HudLite;
 
+            static readonly Vector2 AnchorLeft = new Vector2(0f, 0.5f);
+            static readonly Vector2 AnchorRight = new Vector2(1f, 0.5f);
+            static readonly Vector2 PosLeft = new Vector2(52f, 0f);
+            static readonly Vector2 PosRight = new Vector2(-52f, 0f);
+            static readonly Vector3 FlipLeft = new Vector3(-1f, 1f, 1f);
+
             // Cached states so repeated UpdateHud() ticks remain idempotent and never restart active LitMotion tweens
+            ArrowSide lastArrowSide = ArrowSide.None;
             bool modeInitialized;
             bool lastAutoMode;
             bool lastModeLocked;
@@ -383,6 +402,26 @@ namespace Eutopos.Capture
                 pointsBgMotion.TryCancel();
                 pointsIconMotion.TryCancel();
                 pointsLabelMotion.TryCancel();
+            }
+
+            public void SetDirectionArrow(ArrowSide side)
+            {
+                if (DirectionArrowRoot == null || lastArrowSide == side) return;
+                lastArrowSide = side;
+                if (side == ArrowSide.None)
+                {
+                    DirectionArrowRoot.SetActive(false);
+                    return;
+                }
+                bool left = side == ArrowSide.Left;
+                DirectionArrowRect.anchorMin = left ? AnchorLeft : AnchorRight;
+                DirectionArrowRect.anchorMax = left ? AnchorLeft : AnchorRight;
+                DirectionArrowRect.anchoredPosition = left ? PosLeft : PosRight;
+                if (DirectionArrowIconRect != null)
+                    DirectionArrowIconRect.localScale = left ? FlipLeft : Vector3.one;
+                if (DirectionArrowText != null)
+                    DirectionArrowText.text = left ? "<" : ">";
+                DirectionArrowRoot.SetActive(true);
             }
 
             public void SetTrackingIndicator(TrackingIndicatorLevel level)
@@ -461,7 +500,7 @@ namespace Eutopos.Capture
                 }
             }
 
-            public void SetResumeBanner(bool visible, bool isStable)
+            public void SetResumeBanner(bool visible, bool isStable, bool recordingMap, bool hasEarlierMapPhotos)
             {
                 if (ResumeBannerRoot == null) return;
                 if (!visible)
@@ -476,13 +515,12 @@ namespace Eutopos.Capture
                     return;
                 }
 
+                string message = CaptureHudPolicy.ResumeBannerMessage(isStable, recordingMap, hasEarlierMapPhotos);
+                if (ResumeBannerText.text != message) ResumeBannerText.text = message;
                 bool becameVisible = !lastResumeVisible;
                 if (becameVisible || lastResumeStable != isStable)
                 {
                     lastResumeStable = isStable;
-                    ResumeBannerText.text = isStable
-                        ? "Tracking recovered · ready to resume"
-                        : "Capture paused · waiting for stable tracking...";
                     ResumeButton.interactable = isStable;
                     ResumeButtonBg.color = isStable ? AccentGlass : SurfaceNeutral;
                     ResumeButtonText.color = isStable ? OnAccent : Muted;
@@ -1233,6 +1271,36 @@ namespace Eutopos.Capture
             controls.PointsLabel = Caption(rightCol, "Points", 21, InkSecondary, true);
             controls.PointsLabel.alignment = TextAnchor.MiddleCenter;
             if (!hudLite) AddLegibilityShadow(controls.PointsLabel);
+
+            // Panah arah di tepi kiri/kanan area aman setinggi tengah, tidak menerima sentuhan
+            var arrowRect = Node(screen, "Direction Arrow");
+            arrowRect.anchorMin = arrowRect.anchorMax = new Vector2(1f, 0.5f);
+            arrowRect.pivot = new Vector2(0.5f, 0.5f);
+            arrowRect.sizeDelta = new Vector2(64f, 64f);
+            arrowRect.anchoredPosition = new Vector2(-52f, 0f);
+            if (hudLite)
+            {
+                Fill(arrowRect, Panel, raycast: false);
+                var arrowTxt = Caption(arrowRect, ">", 30, Ink, true);
+                Stretch(arrowTxt.rectTransform);
+                arrowTxt.alignment = TextAnchor.MiddleCenter;
+                controls.DirectionArrowText = arrowTxt;
+            }
+            else
+            {
+                FullImage(arrowRect, sprites.GlassCircleBg, GlassElevated, raycast: false);
+                var arrowRim = Node(arrowRect, "Rim");
+                Stretch(arrowRim);
+                FullImage(arrowRim, sprites.GlassCircleRim, GlassRim, raycast: false);
+                var arrowIcon = Node(arrowRect, "Icon");
+                arrowIcon.anchorMin = arrowIcon.anchorMax = new Vector2(0.5f, 0.5f);
+                arrowIcon.sizeDelta = new Vector2(30f, 30f);
+                FullImage(arrowIcon, sprites.IconPlay, Ink, raycast: false);
+                controls.DirectionArrowIconRect = arrowIcon;
+            }
+            controls.DirectionArrowRect = arrowRect;
+            controls.DirectionArrowRoot = arrowRect.gameObject;
+            controls.DirectionArrowRoot.SetActive(false);
 
             return controls;
         }

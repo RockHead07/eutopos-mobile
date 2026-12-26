@@ -178,12 +178,17 @@ namespace Eutopos.Core.Capture
                 ["max_m"] = maxM,
             }.ToString(Formatting.None);
 
-        public static string ShotLine(int shot, double convert, double rotate, double encode, double save, double main) =>
-            new JObject
+        public static string ShotLine(int shot, double convert, double rotate, double encode, double save,
+            double main, int? jpegBytes = null)
+        {
+            var row = new JObject
             {
                 ["shot"] = shot, ["convert_ms"] = convert, ["rotate_ms"] = rotate,
                 ["encode_ms"] = encode, ["save_ms"] = save, ["main_ms"] = main
-            }.ToString(Formatting.None);
+            };
+            if (jpegBytes.HasValue) row["jpeg_bytes"] = jpegBytes.Value;
+            return row.ToString(Formatting.None);
+        }
 
         static void WriteStats(JObject obj, string prefix, (float P50, float P95, float Max)? stats)
         {

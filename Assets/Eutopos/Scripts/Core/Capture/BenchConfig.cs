@@ -14,8 +14,13 @@ namespace Eutopos.Core.Capture
         public bool PointsOverlay { get; private set; } = true;
         public bool FrustumOverlay { get; private set; } = true;
         public bool EncodeOnMain { get; private set; }
+        public string CameraPolicy { get; private set; } = "max_res";
         public int CameraMaxLongSide { get; private set; }
+        public double MovementWindowS { get; private set; } = MovementCoach.DefaultWindowS;
         public int FeatureHintMinPoints { get; private set; }
+        public bool LinkGuard { get; private set; } = true;
+        public bool SwingGuide { get; private set; } = true;
+        public bool TestGuide { get; private set; } = true;
         public bool LoadedFromFile { get; private set; }
 
         public static BenchConfig Default => new BenchConfig();
@@ -104,6 +109,13 @@ namespace Eutopos.Core.Capture
                         }
                         cfg.EncodeOnMain = encodeOnMain;
                         break;
+                    case "camera_policy":
+                        string policy = prop.Value.Type == JTokenType.String ? prop.Value.Value<string>() : null;
+                        if (policy is "max_res" or "arcore_default" or "prefer_fps" or "legacy_1920")
+                            cfg.CameraPolicy = policy;
+                        else
+                            onWarning?.Invoke("bench.json has invalid camera_policy; using max_res.");
+                        break;
                     case "camera_max_long_side":
                         if (!TryReadInt(prop.Value, out int maxLongSide) || maxLongSide < 0)
                         {
@@ -112,11 +124,44 @@ namespace Eutopos.Core.Capture
                         }
                         cfg.CameraMaxLongSide = maxLongSide;
                         break;
+                    case "movement_window_s":
+                        if (prop.Value.Type is JTokenType.Integer or JTokenType.Float &&
+                            double.TryParse(prop.Value.ToString(Formatting.None), System.Globalization.NumberStyles.Float,
+                                System.Globalization.CultureInfo.InvariantCulture, out double window) &&
+                            double.IsFinite(window) && window > 0)
+                            cfg.MovementWindowS = window;
+                        else
+                            onWarning?.Invoke("bench.json has invalid movement_window_s; using 5.");
+                        break;
                     case "feature_hint_min_points":
                         if (TryReadInt(prop.Value, out int minPoints))
                             cfg.FeatureHintMinPoints = Math.Max(0, minPoints);
                         else
                             onWarning?.Invoke("bench.json has invalid feature_hint_min_points; using 0.");
+                        break;
+                    case "link_guard":
+                        if (!TryReadBool(prop.Value, out bool linkGuard))
+                        {
+                            onWarning?.Invoke("bench.json has invalid link_guard; falling back to defaults.");
+                            return Default;
+                        }
+                        cfg.LinkGuard = linkGuard;
+                        break;
+                    case "swing_guide":
+                        if (!TryReadBool(prop.Value, out bool swingGuide))
+                        {
+                            onWarning?.Invoke("bench.json has invalid swing_guide; falling back to defaults.");
+                            return Default;
+                        }
+                        cfg.SwingGuide = swingGuide;
+                        break;
+                    case "test_guide":
+                        if (!TryReadBool(prop.Value, out bool testGuide))
+                        {
+                            onWarning?.Invoke("bench.json has invalid test_guide; falling back to defaults.");
+                            return Default;
+                        }
+                        cfg.TestGuide = testGuide;
                         break;
                     default:
                         unknownKeys ??= new List<string>();
@@ -141,8 +186,13 @@ namespace Eutopos.Core.Capture
                 ["points_overlay"] = PointsOverlay,
                 ["frustum_overlay"] = FrustumOverlay,
                 ["encode_on_main"] = EncodeOnMain,
+                ["camera_policy"] = CameraPolicy,
                 ["camera_max_long_side"] = CameraMaxLongSide,
+                ["movement_window_s"] = MovementWindowS,
                 ["feature_hint_min_points"] = FeatureHintMinPoints,
+                ["link_guard"] = LinkGuard,
+                ["swing_guide"] = SwingGuide,
+                ["test_guide"] = TestGuide,
             }.ToString(Formatting.None);
 
         static bool TryReadBool(JToken token, out bool value)
