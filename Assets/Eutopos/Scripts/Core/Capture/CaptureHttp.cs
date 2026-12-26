@@ -57,8 +57,11 @@ namespace Eutopos.Core.Capture
 
         public void Apply(HttpCall c)
         {
-            c.Headers["CF-Access-Client-Id"] = ClientId;
-            c.Headers["CF-Access-Client-Secret"] = ClientSecret;
+            if (!string.IsNullOrWhiteSpace(ClientId))
+            {
+                c.Headers["CF-Access-Client-Id"] = ClientId;
+                c.Headers["CF-Access-Client-Secret"] = ClientSecret;
+            }
             c.Headers["Authorization"] = "Bearer " + AppToken;
         }
     }

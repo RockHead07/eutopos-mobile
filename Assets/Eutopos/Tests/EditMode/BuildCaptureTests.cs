@@ -33,6 +33,13 @@ namespace Eutopos.Core.Tests
             Assert.That(error.ToString(), Does.Not.Contain("secret-test"));
         }
 
+        [TestCase("{\"base_url\":\"https://example.org/\"}")]
+        [TestCase("{\"base_url\":\"https://example.org/\",\"client_id\":\"\",\"client_secret\":\" \"}")]
+        public void ServerWithoutCloudflareNeedsOnlyItsAddress(string json)
+        {
+            Assert.DoesNotThrow(() => BuildCapture.ValidateServerConfig(json));
+        }
+
         [Test]
         public void CompleteConfigAllowsBuildWithoutUserToken()
         {

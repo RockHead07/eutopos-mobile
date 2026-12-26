@@ -172,6 +172,15 @@ namespace Eutopos.Core.Tests
             Assert.That(call.Headers["Authorization"], Is.EqualTo("Bearer " + Auth.AppToken));
         }
 
+        [TestCase(null)]
+        [TestCase("")]
+        public void ServerWithoutCloudflareGetsOnlyTheAppToken(string clientId)
+        {
+            var call = new HttpCall();
+            new CaptureAuth { BaseUrl = Auth.BaseUrl, ClientId = clientId, ClientSecret = "leftover", AppToken = "fixture-app" }.Apply(call);
+            Assert.That(call.Headers.Keys, Is.EquivalentTo(new[] { "Authorization" }));
+        }
+
         [Test]
         public async Task CreateJobSendsFramesKindAndAllAuthHeaders()
         {
